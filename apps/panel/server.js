@@ -36,6 +36,10 @@ const TERRARIA_TAILSCALE_NOTE =
   "Tailscale node sharing happens at the OS interface level. The host keeps Terraria bound to 127.0.0.1 with UPnP disabled (upnp=0); hosts should restrict shared peers to TCP port 7777 in Tailnet ACLs and optionally set a vault-stored server password.";
 const TERRARIA_RADMIN_NOTE =
   "Radmin VPN creates a flat virtual LAN (26.0.0.0/8) without per-port ACLs. Ask the host directly for the room password and any optional Terraria server password (never stored on this server). UPnP is disabled (upnp=0).";
+const TMODLOADER_TAILSCALE_NOTE =
+  "Tailscale node sharing happens at the OS interface level. The host keeps tModLoader bound to 127.0.0.1 with UPnP and Steam networking disabled (-noupnp -nosteam); hosts should restrict shared peers to TCP port 7777 in Tailnet ACLs and optionally set a vault-stored server password.";
+const TMODLOADER_RADMIN_NOTE =
+  "Radmin VPN creates a flat virtual LAN (26.0.0.0/8) without per-port ACLs. Ask the host directly for the room password and any optional tModLoader server password (never stored on this server). UPnP is disabled (upnp=0); tModLoader syncs required mods on join.";
 const NONE_NOTE =
   "No overlay transport is active yet. The host can enable Tailscale Node Sharing or Radmin VPN in GTT Desktop.";
 
@@ -432,7 +436,7 @@ function validateCommandRequest(body, gameProfileId) {
   const kind = body.kind;
   if (!ALLOWED_COMMAND_KINDS.has(kind)) return "unsupported command kind";
   const payload = body.payload;
-  const isTerraria = gameProfileId === "terraria";
+  const isTerraria = gameProfileId === "terraria" || gameProfileId === "tmodloader";
 
   if (
     kind === "start_server" ||
@@ -502,6 +506,11 @@ function validateCommandRequest(body, gameProfileId) {
 }
 
 function securityNoteFor(mode, gameProfileId) {
+  if (gameProfileId === "tmodloader") {
+    if (mode === "radmin") return TMODLOADER_RADMIN_NOTE;
+    if (mode === "tailscale") return TMODLOADER_TAILSCALE_NOTE;
+    return NONE_NOTE;
+  }
   if (gameProfileId === "terraria") {
     if (mode === "radmin") return TERRARIA_RADMIN_NOTE;
     if (mode === "tailscale") return TERRARIA_TAILSCALE_NOTE;
@@ -1426,7 +1435,7 @@ function createServer(options) {
             storeEphemeral(state, id, user.id, { summary: `bkp_demo_${Math.floor(Date.now() / 1000)}` });
           } else if (kind === "update_settings") {
             cmd.result_code = "settings_updated";
-            if (srv.game_profile_id === "terraria") {
+            if (srv.game_profile_id === "terraria" || srv.game_profile_id === "tmodloader") {
               srv._demoTerrariaSettings = {
                 ...DEFAULT_DEMO_TERRARIA_SETTINGS,
                 ...(srv._demoTerrariaSettings || {}),
@@ -1438,7 +1447,7 @@ function createServer(options) {
             storeEphemeral(state, id, user.id, { summary: "updated allow-listed demo settings" });
           } else if (kind === "fetch_settings") {
             cmd.result_code = "settings_fetched";
-            if (srv.game_profile_id === "terraria") {
+            if (srv.game_profile_id === "terraria" || srv.game_profile_id === "tmodloader") {
               const snap = {
                 ...DEFAULT_DEMO_TERRARIA_SETTINGS,
                 ...(srv._demoTerrariaSettings || {}),

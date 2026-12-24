@@ -53,6 +53,7 @@ mod provision;
 pub mod settings;
 pub mod supervisor;
 pub mod terraria;
+pub mod tmodloader;
 mod verify;
 
 pub use config::{
@@ -71,8 +72,8 @@ pub use mojang::{
 pub use paths::{DataPaths, PathError};
 pub use provision::{
     minecraft_java_acquisition_record, provisionable_default, provisionable_with_minecraft_java,
-    terraria_acquisition_record, AcquisitionRecord, ProvisionError, ProvisionableSet,
-    MINECRAFT_JAVA_OFFICIAL_SHA256,
+    terraria_acquisition_record, tmodloader_acquisition_record, AcquisitionRecord, ProvisionError,
+    ProvisionableSet, MINECRAFT_JAVA_OFFICIAL_SHA256,
 };
 pub use settings::{
     is_valid_minecraft_username, patch_minecraft_settings, read_minecraft_settings, read_whitelist,
@@ -97,13 +98,28 @@ pub use terraria::{
     patch_terraria_settings, pinned_terraria_releases, read_terraria_banlist, read_terraria_port,
     read_terraria_settings, rewrite_terraria_port, safe_terraria_world_filename,
     sync_terraria_world, validate_terraria_zip_entries, verify_and_extract_terraria_zip,
-    write_baseline_terraria_config, TerrariaBanEntry, TerrariaDetectedWorld, TerrariaError,
-    TerrariaImportedWorld, TerrariaInstalledBinary, TerrariaPlayerEvent, TerrariaReleaseEntry,
-    TerrariaSettings, TerrariaSyncDirection, TerrariaSyncOutcome, TerrariaSyncResult,
-    ALLOWED_TERRARIA_LANGUAGES, EDITABLE_TERRARIA_KEYS, MAX_DETECTED_TERRARIA_WORLDS,
-    MAX_TERRARIA_BANLIST_ENTRIES, MAX_TERRARIA_EXE_BYTES, MAX_TERRARIA_WORLD_BYTES,
-    MAX_TERRARIA_ZIP_BYTES, MAX_TERRARIA_ZIP_ENTRIES, PROTECTED_TERRARIA_KEYS,
-    TERRARIA_DEFAULT_PORT, TERRARIA_OFFICIAL_DOWNLOAD_PREFIX, TERRARIA_PROFILE_ID,
-    TERRARIA_READY_MARKER, TERRARIA_STOP_COMMAND,
+    write_baseline_terraria_config, write_baseline_tmodloader_config, TerrariaBanEntry,
+    TerrariaDetectedWorld, TerrariaError, TerrariaImportedWorld, TerrariaInstalledBinary,
+    TerrariaPlayerEvent, TerrariaReleaseEntry, TerrariaSettings, TerrariaSyncDirection,
+    TerrariaSyncOutcome, TerrariaSyncResult, ALLOWED_TERRARIA_LANGUAGES, EDITABLE_TERRARIA_KEYS,
+    MAX_DETECTED_TERRARIA_WORLDS, MAX_TERRARIA_BANLIST_ENTRIES, MAX_TERRARIA_EXE_BYTES,
+    MAX_TERRARIA_WORLD_BYTES, MAX_TERRARIA_ZIP_BYTES, MAX_TERRARIA_ZIP_ENTRIES,
+    PROTECTED_TERRARIA_KEYS, TERRARIA_DEFAULT_PORT, TERRARIA_OFFICIAL_DOWNLOAD_PREFIX,
+    TERRARIA_PROFILE_ID, TERRARIA_READY_MARKER, TERRARIA_STOP_COMMAND,
+};
+pub use tmodloader::{
+    build_tmodloader_github_url, detect_bundled_dotnet, detect_local_tmodloader_installs,
+    detect_local_tmodloader_modpacks, detect_local_tmodloader_mods, detect_local_tmodloader_worlds,
+    detect_system_dotnet, detect_tmodloader_modpacks_in_dirs, detect_tmodloader_mods_in_dirs,
+    import_tmod_file, import_tmodloader_modpack, is_allowed_tmodloader_github_url,
+    is_valid_mod_name, list_installed_mods, parse_dotnet_dir_major, parse_dotnet_major_versions,
+    read_enabled_mods, remove_installed_mod, set_mod_enabled, validate_tmodloader_install_dir,
+    validate_tmodloader_zip_entries, verify_and_extract_tmodloader_zip, write_enabled_mods,
+    TModLoaderDetectedInstall, TModLoaderDetectedMod, TModLoaderDetectedModPack, TModLoaderError,
+    TModLoaderExtractedRuntime, TModLoaderInstalledMod, TModLoaderModPackImportResult,
+    TModLoaderServerModsStatus, TModLoaderValidatedInstall, MAX_DETECTED_MODPACKS,
+    MAX_DETECTED_MODS, MAX_MODS_PER_SERVER, MAX_TMODLOADER_ZIP_BYTES, MAX_TMODLOADER_ZIP_ENTRIES,
+    MAX_TMOD_FILE_BYTES, TMODLOADER_GITHUB_RELEASE_PREFIX, TMODLOADER_PROFILE_ID,
+    TMODLOADER_REQUIRED_DOTNET_MAJOR,
 };
 pub use verify::{verify, ArtifactSource, Digest, VerifyError};

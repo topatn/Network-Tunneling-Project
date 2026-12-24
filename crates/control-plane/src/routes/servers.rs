@@ -45,13 +45,22 @@ use crate::routes::tunnels::{validate_idempotency_key, ApiFailure, ApiResponse};
 const NONE_NOTE: &str = "No overlay transport is active yet. The host can enable Tailscale Node Sharing or Radmin VPN in GTT Desktop.";
 
 /// Build a game- and port-aware security disclosure for a shared server's active overlay transport
-/// (`ADR-022`, `ADR-024`, `ADR-025`).
+/// (`ADR-022`, `ADR-024`, `ADR-025`, `ADR-026`).
 pub fn security_note_for(
     game_profile_id: &str,
     transport_mode: OverlayTransportMode,
     overlay_port: Option<u16>,
 ) -> String {
     match (game_profile_id, transport_mode) {
+        ("tmodloader", OverlayTransportMode::Tailscale) => {
+            let port = overlay_port.unwrap_or(7777);
+            format!(
+                "Tailscale node sharing happens at the OS interface level. The host keeps tModLoader bound to 127.0.0.1 with UPnP and Steam networking disabled (-noupnp -nosteam); hosts should restrict shared peers to TCP port {port} in Tailnet ACLs and set a local server password if desired."
+            )
+        }
+        ("tmodloader", OverlayTransportMode::Radmin) => {
+            "Radmin VPN creates a flat virtual LAN (26.0.0.0/8) without per-port ACLs. Ask the host directly for the room password and any tModLoader server password (neither is stored on this server). Hosts should enable Windows Firewall rules; tModLoader syncs required mods on join.".to_owned()
+        }
         ("terraria", OverlayTransportMode::Tailscale) => {
             let port = overlay_port.unwrap_or(7777);
             format!(
@@ -75,12 +84,12 @@ pub fn security_note_for(
 }
 
 /// Validate that a remote operator command and payload match the target server's game profile
-/// (`ADR-025`).
+/// (`ADR-025`, `ADR-026`).
 pub fn validate_command_for_game(
     game_profile_id: &str,
     req: &CreateServerCommandRequest,
 ) -> Result<(), &'static str> {
-    if game_profile_id == "terraria" {
+    if matches!(game_profile_id, "terraria" | "tmodloader") {
         match req.kind {
             ServerCommandKind::WhitelistAdd | ServerCommandKind::WhitelistRemove => {
                 return Err("whitelist commands are only supported for Minecraft: Java Edition");
@@ -93,7 +102,7 @@ pub fn validate_command_for_game(
                     .is_some();
                 if !has_terraria {
                     return Err(
-                        "Terraria servers require payload.terraria_settings for update_settings",
+                        "Terraria and tModLoader servers require payload.terraria_settings for update_settings",
                     );
                 }
             }

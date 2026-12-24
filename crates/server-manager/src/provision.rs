@@ -83,12 +83,26 @@ pub fn terraria_acquisition_record() -> AcquisitionRecord {
     }
 }
 
-/// Default provisionable set containing both Minecraft: Java Edition (`ADR-013`) and Vanilla
-/// Terraria (`ADR-025`).
+/// Official acquisition record for Modded Terraria / tModLoader Dedicated Server (`ADR-026`,
+/// `SRV-002`, `SRV-003`, `E-23`).
+pub fn tmodloader_acquisition_record() -> AcquisitionRecord {
+    AcquisitionRecord {
+        profile_id: "tmodloader".to_owned(),
+        experiment: "E-23".to_owned(),
+        source: "Local Steam tModLoader (.NET 8+, read-only) or official GitHub tModLoader.zip"
+            .to_owned(),
+        verification: "SHA-256 verification + zip-slip archive check + -tmlsavedirectory confinement (ADR-026)"
+            .to_owned(),
+    }
+}
+
+/// Default provisionable set containing Minecraft: Java Edition (`ADR-013`), Vanilla Terraria
+/// (`ADR-025`), and Modded Terraria / tModLoader (`ADR-026`).
 pub fn provisionable_default() -> ProvisionableSet {
     ProvisionableSet::from_verified(vec![
         minecraft_java_acquisition_record(),
         terraria_acquisition_record(),
+        tmodloader_acquisition_record(),
     ])
 }
 

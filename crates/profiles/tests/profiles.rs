@@ -34,7 +34,7 @@ use gtt_profiles::{is_valid_identifier, Evidence, Mapping, Protocol, Registry, R
 /// Tests propagate rather than panic, because the lint group forbids `expect` and `panic!`.
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// The five games the product ships, with the mappings each must expose by default.
+/// The six games the product ships, with the mappings each must expose by default.
 ///
 /// Written out longhand rather than derived from the files, because the point of
 /// [`shipped_profiles_expose_only_their_default_enabled_mappings`] is to catch an edit to a
@@ -49,6 +49,8 @@ const EXPECTED_DEFAULTS: &[(&str, &[&str])] = &[
     ("minecraft-bedrock", &["game"]),
     // Terraria: TCP is verified. The UDP mapping is `[R]` and optional, so off twice over.
     ("terraria", &["game"]),
+    // tModLoader (Modded Terraria): shares Terraria's TCP 7777 verified port; UDP optional `[R]`.
+    ("tmodloader", &["game"]),
     // L4D2: the game port only. RCON shares 27015 on TCP; SourceTV and client are optional.
     ("l4d2", &["game"]),
     // L4D1: the one mapping is `[R]`, so nothing is exposed by default. See the crate docs

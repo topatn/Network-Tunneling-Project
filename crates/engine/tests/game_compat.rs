@@ -513,7 +513,12 @@ fn minecraft_java_rcon_and_query_are_refused_through_tunnel_by_default_and_query
 fn terraria_l0_and_bedrock_and_source_l1_probes_and_explicit_gap_inventory_match_shipped_profiles(
 ) -> TestResult {
     let registry = Registry::load_dir(&profiles_dir())?;
-    assert_eq!(registry.len(), 5);
+    assert_eq!(registry.len(), 6);
+
+    let tml = registry
+        .get("tmodloader")
+        .ok_or("tmodloader profile missing")?;
+    assert_eq!(tml.default_enabled_keys(), vec!["game"]);
 
     // 1. Terraria (`GAME-001`): TCP 7777 is verified and default-enabled; UDP 7777 is reported
     //    (`[R]`, E-1) and optional (default-off), reporting `ProbeStatus::Unknown` (`FR-011`).

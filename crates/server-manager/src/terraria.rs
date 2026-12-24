@@ -66,8 +66,8 @@ const MAX_TAR_LIST_BYTES: usize = 64 * 1024;
 /// Maximum entries read from `banlist.txt`.
 pub const MAX_TERRARIA_BANLIST_ENTRIES: usize = 256;
 
-/// Keys structurally protected from Terraria gameplay-settings patches (`ADR-025`, `SRV-004`,
-/// `SRV-005`, `SRV-010`).
+/// Keys structurally protected from Terraria gameplay-settings patches (`ADR-025`, `ADR-026`,
+/// `SRV-004`, `SRV-005`, `SRV-010`).
 pub const PROTECTED_TERRARIA_KEYS: &[&str] = &[
     "ip",
     "port",
@@ -76,6 +76,7 @@ pub const PROTECTED_TERRARIA_KEYS: &[&str] = &[
     "worldpath",
     "banlist",
     "password",
+    "modpath",
 ];
 
 /// Allow-listed `serverconfig.txt` keys editable via the Terraria settings UI (`PNL-006`).
@@ -570,7 +571,9 @@ pub fn normalize_terraria_config_paths(cfg_path: &Path) -> Result<bool, Terraria
             if let Some((k, v)) = trimmed.split_once('=') {
                 let key = k.trim();
                 let val = v.trim();
-                if matches!(key, "worldpath" | "world" | "banlist") && val.starts_with(r"\\?\") {
+                if matches!(key, "worldpath" | "world" | "banlist" | "modpath")
+                    && val.starts_with(r"\\?\")
+                {
                     let clean = format_terraria_config_path(Path::new(val));
                     out_lines.push(format!("{key}={clean}"));
                     changed = true;
@@ -597,6 +600,27 @@ pub fn write_baseline_terraria_config(
     server_dir: &Path,
     local_port: u16,
     initial: &TerrariaSettings,
+) -> Result<PathBuf, TerrariaError> {
+    write_baseline_terraria_config_inner(server_dir, local_port, initial, None)
+}
+
+/// Write a hardened baseline `serverconfig.txt` for a newly created tModLoader server (`ADR-026`,
+/// `SRV-004`, `SRV-005`, `SRV-010`), additionally locking `modpath=<server_dir>/mods`.
+pub fn write_baseline_tmodloader_config(
+    server_dir: &Path,
+    local_port: u16,
+    initial: &TerrariaSettings,
+) -> Result<PathBuf, TerrariaError> {
+    let mods_dir = server_dir.join("mods");
+    fs::create_dir_all(&mods_dir).map_err(|e| TerrariaError::Io(e.to_string()))?;
+    write_baseline_terraria_config_inner(server_dir, local_port, initial, Some(&mods_dir))
+}
+
+fn write_baseline_terraria_config_inner(
+    server_dir: &Path,
+    local_port: u16,
+    initial: &TerrariaSettings,
+    modpath_dir: Option<&Path>,
 ) -> Result<PathBuf, TerrariaError> {
     let worlds_dir = server_dir.join("worlds");
     fs::create_dir_all(&worlds_dir).map_err(|e| TerrariaError::Io(e.to_string()))?;
@@ -631,9 +655,18 @@ pub fn write_baseline_terraria_config(
         .take(128)
         .collect();
 
-    let mut out = String::with_capacity(512);
-    out.push_str("# Managed by GTT (Vanilla Terraria, ADR-025)\n");
-    out.push_str("# Locked security keys: ip=127.0.0.1, upnp=0, confined worldpath and banlist.\n");
+    let mut out = String::with_capacity(640);
+    if modpath_dir.is_some() {
+        out.push_str("# Managed by GTT (Modded Terraria / tModLoader, ADR-026)\n");
+        out.push_str(
+            "# Locked security keys: ip=127.0.0.1, upnp=0, confined worldpath, modpath, and banlist.\n",
+        );
+    } else {
+        out.push_str("# Managed by GTT (Vanilla Terraria, ADR-025)\n");
+        out.push_str(
+            "# Locked security keys: ip=127.0.0.1, upnp=0, confined worldpath and banlist.\n",
+        );
+    }
     out.push_str("ip=127.0.0.1\n");
     out.push_str(&format!("port={local_port}\n"));
     out.push_str("upnp=0\n");
@@ -645,6 +678,12 @@ pub fn write_baseline_terraria_config(
         "world={}\n",
         format_terraria_config_path(&world_file)
     ));
+    if let Some(mods_dir) = modpath_dir {
+        out.push_str(&format!(
+            "modpath={}\n",
+            format_terraria_config_path(mods_dir)
+        ));
+    }
     out.push_str(&format!("worldname={clean_world_name}\n"));
     out.push_str(&format!("autocreate={autocreate}\n"));
     out.push_str(&format!("difficulty={difficulty}\n"));
@@ -793,7 +832,7 @@ pub fn patch_terraria_settings(
                     saw_upnp = true;
                     continue;
                 }
-                if key == "worldpath" || key == "banlist" {
+                if key == "worldpath" || key == "banlist" || key == "modpath" {
                     let clean = format_terraria_config_path(Path::new(val));
                     out_lines.push(format!("{key}={clean}"));
                     continue;

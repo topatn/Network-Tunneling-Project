@@ -346,5 +346,17 @@ fn terraria_security_notes_and_game_command_validation_enforce_adr025() {
         }),
     };
     assert!(validate_command_for_game("terraria", &tr_set).is_ok());
+    assert!(validate_command_for_game("tmodloader", &tr_set).is_ok());
+    assert!(validate_command_for_game("tmodloader", &wl_cmd).is_err());
+    assert!(validate_command_for_game("tmodloader", &mc_set).is_err());
     assert!(validate_command_for_game("minecraft-java", &tr_set).is_err());
+
+    let tml_ts = security_note_for("tmodloader", OverlayTransportMode::Tailscale, Some(7777));
+    assert!(tml_ts.contains("tModLoader"));
+    assert!(tml_ts.contains("-nosteam"));
+    assert!(tml_ts.contains("7777"));
+
+    let tml_rad = security_note_for("tmodloader", OverlayTransportMode::Radmin, Some(7877));
+    assert!(tml_rad.contains("tModLoader"));
+    assert!(tml_rad.contains("syncs required mods"));
 }

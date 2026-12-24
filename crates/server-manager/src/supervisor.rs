@@ -486,7 +486,7 @@ pub fn validate_java_version_output(
 }
 
 /// Managed game runtime flavor determining startup prerequisites, readiness markers, graceful
-/// shutdown command, and world storage layout (`ADR-013`, `ADR-025`).
+/// shutdown command, and world storage layout (`ADR-013`, `ADR-025`, `ADR-026`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ServerRuntimeKind {
     /// Minecraft: Java Edition (`java -jar server.jar nogui`, `eula.txt`, `"Done ("`, `stop`).
@@ -495,6 +495,10 @@ pub enum ServerRuntimeKind {
     /// Vanilla Terraria Dedicated Server (`TerrariaServer.exe -config serverconfig.txt -noupnp`,
     /// no EULA gate, `"Server started"`, `exit`).
     Terraria,
+    /// Modded Terraria / tModLoader 1.4.4 Dedicated Server (`dotnet tModLoader.dll -server
+    /// -nosteam -noupnp -ip 127.0.0.1 -port <p> -config <cfg> -tmlsavedirectory <dir>
+    /// -modpath <mods>`, no EULA gate, `"Server started"`, `exit`).
+    TModLoader,
 }
 
 /// Command launch specification for starting the managed server child process (`SRV-007`).
@@ -556,6 +560,42 @@ impl ServerLaunchSpec {
             required_java_major: 0,
             selected_java_major: 0,
             runtime_kind: ServerRuntimeKind::Terraria,
+        }
+    }
+
+    /// Construct the hardened Modded Terraria (`tModLoader`) Dedicated Server launch specification
+    /// (`dotnet tModLoader.dll -server -nosteam -noupnp -ip 127.0.0.1 -port <local_port>
+    /// -config <config_path> -tmlsavedirectory <tml_save_dir> -modpath <mods_dir>`,
+    /// `ADR-026`, `SRV-004`, `SRV-005`, `SRV-010`).
+    pub fn tmodloader(
+        dotnet_executable: PathBuf,
+        tmodloader_dll: PathBuf,
+        config_path: &Path,
+        tml_save_dir: &Path,
+        mods_dir: &Path,
+        local_port: u16,
+    ) -> Self {
+        Self {
+            program: dotnet_executable,
+            args: vec![
+                format_terraria_config_path(&tmodloader_dll),
+                "-server".to_owned(),
+                "-nosteam".to_owned(),
+                "-noupnp".to_owned(),
+                "-ip".to_owned(),
+                "127.0.0.1".to_owned(),
+                "-port".to_owned(),
+                local_port.to_string(),
+                "-config".to_owned(),
+                format_terraria_config_path(config_path),
+                "-tmlsavedirectory".to_owned(),
+                format_terraria_config_path(tml_save_dir),
+                "-modpath".to_owned(),
+                format_terraria_config_path(mods_dir),
+            ],
+            required_java_major: 0,
+            selected_java_major: 0,
+            runtime_kind: ServerRuntimeKind::TModLoader,
         }
     }
 
@@ -783,6 +823,17 @@ impl ManagedServerSupervisor {
                     self.local_server_port = Some(p);
                 }
             }
+            ServerRuntimeKind::TModLoader => {
+                let cfg_path = self
+                    .paths
+                    .resolve(&["servers", profile_id, "serverconfig.txt"])?;
+                if !cfg_path.is_file() {
+                    return Ok(false);
+                }
+                if let Some(p) = read_terraria_port(&cfg_path) {
+                    self.local_server_port = Some(p);
+                }
+            }
         }
 
         self.status.profile_id = profile_id.to_owned();
@@ -1003,7 +1054,18 @@ impl ManagedServerSupervisor {
         }
 
         let srv_dir = self.server_dir(profile_id)?;
-        let spawn_cwd = PathBuf::from(format_terraria_config_path(&srv_dir));
+        let spawn_cwd = if launch_spec.runtime_kind == ServerRuntimeKind::TModLoader {
+            launch_spec
+                .args
+                .first()
+                .filter(|a| a.to_ascii_lowercase().ends_with("tmodloader.dll"))
+                .and_then(|a| Path::new(a).parent())
+                .filter(|p| p.is_dir())
+                .map(|p| PathBuf::from(format_terraria_config_path(p)))
+                .unwrap_or_else(|| PathBuf::from(format_terraria_config_path(&srv_dir)))
+        } else {
+            PathBuf::from(format_terraria_config_path(&srv_dir))
+        };
         let spawn_program = PathBuf::from(format_terraria_config_path(&launch_spec.program));
         let log_path = self.paths.resolve(&["servers", profile_id, "server.log"])?;
         let log_file = File::create(&log_path).map_err(|e| ManagedServerError::ProcessIo {
@@ -1016,20 +1078,28 @@ impl ManagedServerSupervisor {
             })?;
 
         let use_windows_terraria_conpty = cfg!(windows)
-            && launch_spec.runtime_kind == ServerRuntimeKind::Terraria
-            && spawn_program
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("TerrariaServer.exe"));
+            && ((launch_spec.runtime_kind == ServerRuntimeKind::Terraria
+                && spawn_program
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("TerrariaServer.exe")))
+                || (launch_spec.runtime_kind == ServerRuntimeKind::TModLoader
+                    && launch_spec
+                        .args
+                        .first()
+                        .is_some_and(|a| a.to_ascii_lowercase().ends_with("tmodloader.dll"))));
 
         let mut child = if use_windows_terraria_conpty {
-            // Re-Logic's Windows `TerrariaServer.exe` stops reading interactive console input
-            // when spawned with plain anonymous pipes instead of a Windows console handle.
-            // Host it inside a confined Windows ConPTY bridge so `say`, `playing`, `time`,
-            // `save`, `password`, and graceful `exit` all work over piped stdin/stdout.
+            // Re-Logic's Windows `TerrariaServer.exe` and `tModLoader.dll -server` require a
+            // Windows console handle for reliable interactive stdin commands (`say`, `playing`,
+            // `modlist`, `save`, `password`, and graceful `exit`). Host inside a confined Windows
+            // ConPTY bridge using a non-secret JSON launch descriptor.
             let helper_path =
                 self.paths
                     .resolve(&["servers", profile_id, "bin", ".gtt-conpty-host.ps1"])?;
+            let launch_json_path =
+                self.paths
+                    .resolve(&["servers", profile_id, "bin", ".gtt-conpty-launch.json"])?;
             if let Some(parent) = helper_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -1039,15 +1109,21 @@ impl ManagedServerSupervisor {
                 }
             })?;
             let clean_helper = format_terraria_config_path(&helper_path);
-            let clean_exe = format_terraria_config_path(&spawn_program);
-            let clean_cwd = format_terraria_config_path(&spawn_cwd);
-            let config_arg = launch_spec
-                .args
-                .windows(2)
-                .find(|w| w.first().map(String::as_str) == Some("-config"))
-                .and_then(|w| w.get(1))
-                .cloned()
-                .unwrap_or_else(|| "serverconfig.txt".to_owned());
+            let clean_launch_json = format_terraria_config_path(&launch_json_path);
+            let launch_payload = serde_json::json!({
+                "exe": format_terraria_config_path(&spawn_program),
+                "work_dir": format_terraria_config_path(&spawn_cwd),
+                "args": launch_spec.args,
+            });
+            let launch_bytes =
+                serde_json::to_vec(&launch_payload).map_err(|e| ManagedServerError::ProcessIo {
+                    reason: format!("failed to serialize ConPTY launch spec: {e}"),
+                })?;
+            fs::write(&launch_json_path, launch_bytes).map_err(|e| {
+                ManagedServerError::ProcessIo {
+                    reason: format!("failed to write ConPTY launch spec: {e}"),
+                }
+            })?;
             Command::new("powershell.exe")
                 .args([
                     "-NoLogo",
@@ -1059,9 +1135,7 @@ impl ManagedServerSupervisor {
                     "Bypass",
                     "-File",
                     &clean_helper,
-                    &clean_exe,
-                    &config_arg,
-                    &clean_cwd,
+                    &clean_launch_json,
                 ])
                 .current_dir(&spawn_cwd)
                 .stdin(Stdio::piped())
@@ -1069,7 +1143,7 @@ impl ManagedServerSupervisor {
                 .stderr(Stdio::from(stderr_file))
                 .spawn()
                 .map_err(|e| ManagedServerError::ProcessIo {
-                    reason: format!("failed to spawn Terraria ConPTY host: {e}"),
+                    reason: format!("failed to spawn Terraria/tModLoader ConPTY host: {e}"),
                 })?
         } else {
             Command::new(&spawn_program)
@@ -1188,7 +1262,7 @@ impl ManagedServerSupervisor {
         let pid = proc_state.child.id();
         let stop_cmd = match proc_state.launch_spec.runtime_kind {
             ServerRuntimeKind::MinecraftJava => "stop\n",
-            ServerRuntimeKind::Terraria => concat!("exit", "\n"),
+            ServerRuntimeKind::Terraria | ServerRuntimeKind::TModLoader => concat!("exit", "\n"),
         };
         let _ = TERRARIA_STOP_COMMAND;
         if let Some(mut stdin) = proc_state.stdin.take() {
@@ -1259,7 +1333,7 @@ impl ManagedServerSupervisor {
         let _ = self.consume_new_log_lines();
 
         let save_cmd = match runtime_kind {
-            ServerRuntimeKind::Terraria => "save",
+            ServerRuntimeKind::Terraria | ServerRuntimeKind::TModLoader => "save",
             ServerRuntimeKind::MinecraftJava => "save-all",
         };
         self.send_console_command(save_cmd)?;
@@ -1497,7 +1571,9 @@ impl ManagedServerSupervisor {
 
         let is_ready_line = match runtime_kind {
             ServerRuntimeKind::MinecraftJava => trimmed.contains(MINECRAFT_JAVA_READY_MARKER),
-            ServerRuntimeKind::Terraria => trimmed.contains(TERRARIA_READY_MARKER),
+            ServerRuntimeKind::Terraria | ServerRuntimeKind::TModLoader => {
+                trimmed.contains(TERRARIA_READY_MARKER)
+            }
         };
         if is_ready_line {
             let mut post_ready_to_send = None;
@@ -1542,7 +1618,7 @@ impl ManagedServerSupervisor {
                         u32::try_from(self.confirmed_player_ids.len()).unwrap_or(u32::MAX);
                 }
             }
-            ServerRuntimeKind::Terraria => {
+            ServerRuntimeKind::Terraria | ServerRuntimeKind::TModLoader => {
                 if let Some(ev) = parse_terraria_player_event(trimmed) {
                     self.confirmed_presence.enabled = true;
                     match ev {
@@ -1734,8 +1810,15 @@ fn redact_sensitive_console_line(line: &str) -> String {
 /// interactive command thread processes stdin commands (`say`, `playing`, `time`, `save`,
 /// `password`, `exit`) cleanly while stripping VT escape sequences and redacting any echoed
 /// `password` command before writing to `server.log`.
-const WINDOWS_CONPTY_HOST_PS1: &str = r#"param([string]$ExePath, [string]$ConfigPath, [string]$WorkDir)
+const WINDOWS_CONPTY_HOST_PS1: &str = r#"param([string]$LaunchJsonPath)
 $ErrorActionPreference = 'Stop'
+$launch = Get-Content -LiteralPath $LaunchJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+[string]$ExePath = [string]$launch.exe
+[string]$WorkDir = [string]$launch.work_dir
+[string[]]$ChildArgs = @()
+if ($null -ne $launch.args) {
+    $ChildArgs = @($launch.args | ForEach-Object { [string]$_ })
+}
 $code = @"
 using System;
 using System.IO;
@@ -1788,7 +1871,34 @@ public static class GttConPtyHost {
     static readonly Regex AnsiRx = new Regex(@"\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])", RegexOptions.Compiled);
     static readonly Regex PwEchoRx = new Regex(@"(?im)(^|:\s*)password(?::\s*|\s+)[^\r\n]+", RegexOptions.Compiled);
 
-    public static int Run(string exePath, string configPath, string workDir) {
+    static string QuoteWin32Arg(string arg) {
+        if (string.IsNullOrEmpty(arg)) return "\"\"";
+        bool needsQuotes = false;
+        foreach (char c in arg) {
+            if (c == ' ' || c == '\t' || c == '"') { needsQuotes = true; break; }
+        }
+        if (!needsQuotes) return arg;
+        var sb = new StringBuilder();
+        sb.Append('"');
+        int backslashes = 0;
+        foreach (char c in arg) {
+            if (c == '\\') {
+                backslashes++;
+            } else if (c == '"') {
+                sb.Append('\\', backslashes * 2 + 1);
+                sb.Append('"');
+                backslashes = 0;
+            } else {
+                if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+                sb.Append(c);
+            }
+        }
+        if (backslashes > 0) sb.Append('\\', backslashes * 2);
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    public static int Run(string exePath, string workDir, string[] args) {
         IntPtr inR, inW, outR, outW;
         if (!CreatePipe(out inR, out inW, IntPtr.Zero, 0)) return 101;
         if (!CreatePipe(out outR, out outW, IntPtr.Zero, 0)) return 102;
@@ -1812,9 +1922,13 @@ public static class GttConPtyHost {
             si.StartupInfo.dwFlags = 0x00000100;
             si.lpAttributeList = attrList;
 
-            string safeExe = exePath.Replace("\"", "");
-            string safeCfg = configPath.Replace("\"", "");
-            StringBuilder cmd = new StringBuilder("\"" + safeExe + "\" -config \"" + safeCfg + "\"");
+            var cmd = new StringBuilder(QuoteWin32Arg(exePath));
+            if (args != null) {
+                foreach (string a in args) {
+                    cmd.Append(' ');
+                    cmd.Append(QuoteWin32Arg(a));
+                }
+            }
             PROCESS_INFORMATION pi;
             if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x00080000, IntPtr.Zero, workDir, ref si, out pi)) {
                 return 106;
@@ -1872,7 +1986,7 @@ public static class GttConPtyHost {
 }
 "@
 Add-Type -TypeDefinition $code -Language CSharp
-exit [GttConPtyHost]::Run($ExePath, $ConfigPath, $WorkDir)
+exit [GttConPtyHost]::Run($ExePath, $WorkDir, $ChildArgs)
 "#;
 
 fn terminate_process_tree(pid: u32, child: &mut Child) {
@@ -1910,7 +2024,7 @@ const MAX_BACKUP_DEPTH: usize = 8;
 
 fn is_world_save_complete_line(runtime_kind: ServerRuntimeKind, line: &str) -> bool {
     match runtime_kind {
-        ServerRuntimeKind::Terraria => {
+        ServerRuntimeKind::Terraria | ServerRuntimeKind::TModLoader => {
             line.contains("Validating world save: 100%")
                 || line.contains("Backing up world file")
                 || line.contains("World saved")

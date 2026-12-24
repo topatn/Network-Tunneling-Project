@@ -249,6 +249,19 @@ async function runAsync() {
     await new Promise((resolve) => srv.close(resolve));
   }
 
+  // tModLoader connect guidance & action labels (ADR-026).
+  const tmlGuide = panel.describeConnectSteps({
+    game_profile_id: "tmodloader",
+    connect: {
+      transport_mode: "tailscale",
+      overlay_host: "100.64.0.9",
+      overlay_port: 7777,
+    },
+  });
+  assert.equal(tmlGuide.isTerraria, true);
+  assert.ok(tmlGuide.steps.some((s) => s.includes("tModLoader") && s.includes("mods sync automatically")));
+  assert.ok(tmlGuide.terrariaPasswordNotice && tmlGuide.terrariaPasswordNotice.includes("never stored"));
+
   console.log("panel_ui_test.js PASSED");
 }
 

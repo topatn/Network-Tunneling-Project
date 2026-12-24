@@ -49,9 +49,9 @@ const {
   state,
 } = sandbox;
 
-// 1. Verify all 5 profiles match physical files in profiles/ (FR-002)
-assert.strictEqual(SHIPPED_PROFILES.length, 5, 'Must contain exactly 5 game profiles');
-const expectedProfileIds = ['minecraft-java', 'minecraft-bedrock', 'terraria', 'l4d2', 'l4d1'];
+// 1. Verify all 6 profiles match physical files in profiles/ (FR-002)
+assert.strictEqual(SHIPPED_PROFILES.length, 6, 'Must contain exactly 6 game profiles');
+const expectedProfileIds = ['minecraft-java', 'minecraft-bedrock', 'terraria', 'tmodloader', 'l4d2', 'l4d1'];
 
 for (const id of expectedProfileIds) {
   const profile = SHIPPED_PROFILES.find((p) => p.id === id);
@@ -69,7 +69,7 @@ for (const id of expectedProfileIds) {
     assert.strictEqual(profile.mappings[i].optional, diskData.mappings[i].optional, `Optional flag mismatch in ${id}`);
   }
 }
-console.log(`[OK] FR-002: All 5 profiles verified against disk definitions (100% key/port/protocol parity).`);
+console.log(`[OK] FR-002: All 6 profiles verified against disk definitions (100% key/port/protocol parity).`);
 
 // 2. Verify optional mappings disabled by default (GAME-008)
 for (const profile of SHIPPED_PROFILES) {
@@ -102,6 +102,7 @@ const gameCustomPorts = {
   'minecraft-java': 25570,
   'minecraft-bedrock': 19140,
   'terraria': 7788,
+  'tmodloader': 7789,
   'l4d2': 27025,
   'l4d1': 27025,
 };

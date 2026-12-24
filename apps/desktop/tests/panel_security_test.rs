@@ -1023,3 +1023,191 @@ fn repro_sidebar_console_logs_route_reaches_server_registry_servers() -> TestRes
 
     Ok(())
 }
+
+#[test]
+fn tmodloader_create_link_runtime_mods_and_hardening_end_to_end() -> TestResult {
+    let tmp = TempDirGuard::new("tmodloader-e2e")?;
+    let bridge = EngineBridge::new_with_local_app_data(tmp.0.clone())
+        .map_err(|e| format!("failed to init bridge: {e}"))?;
+
+    // 1. Sources and worlds endpoints succeed.
+    let (st, _, src_bytes) =
+        bridge.handle_http_request("GET", "/api/engine/tmodloader/sources", b"");
+    assert_eq!(st, 200);
+    let src_json: serde_json::Value = serde_json::from_slice(&src_bytes)?;
+    assert_eq!(
+        src_json
+            .get("required_dotnet_major")
+            .and_then(|v| v.as_u64()),
+        Some(8)
+    );
+    let (st, _, w_bytes) = bridge.handle_http_request("GET", "/api/engine/tmodloader/worlds", b"");
+    assert_eq!(st, 200);
+    let w_json: serde_json::Value = serde_json::from_slice(&w_bytes)?;
+    assert!(w_json.get("worlds").and_then(|v| v.as_array()).is_some());
+
+    // 2. Create a modded tModLoader server.
+    let create_req = serde_json::to_vec(&serde_json::json!({
+        "display_name": "Calamity Co-op",
+        "game_profile_id": "tmodloader",
+        "preset": "expert-coop",
+        "world_name": "CalamityWorld",
+        "world_size": "large"
+    }))?;
+    let (st, _, create_bytes) =
+        bridge.handle_http_request("POST", "/api/engine/servers", &create_req);
+    assert_eq!(st, 200);
+    let created: serde_json::Value = serde_json::from_slice(&create_bytes)?;
+    let srv = created.get("server").ok_or("missing server")?;
+    assert_eq!(
+        srv.get("game_profile_id").and_then(|v| v.as_str()),
+        Some("tmodloader")
+    );
+    assert_eq!(
+        srv.get("slug").and_then(|v| v.as_str()),
+        Some("calamity-co-op")
+    );
+    assert_eq!(srv.get("local_port").and_then(|v| v.as_u64()), Some(7777));
+    assert_eq!(
+        srv.get("eula_required").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert_eq!(srv.get("has_binary").and_then(|v| v.as_bool()), Some(false));
+
+    // Verify hardened serverconfig.txt locks ip, upnp, and modpath.
+    let srv_dir = tmp.0.join("GTT").join("servers").join("calamity-co-op");
+    let cfg_raw = fs::read_to_string(srv_dir.join("serverconfig.txt"))?;
+    assert!(cfg_raw.contains("ip=127.0.0.1"));
+    assert!(cfg_raw.contains("upnp=0"));
+    assert!(cfg_raw.contains("modpath="));
+
+    // Protected key `modpath` cannot be modified via settings API.
+    let bad_modpath = serde_json::to_vec(&serde_json::json!({ "modpath": "C:\\Evil" }))?;
+    let (st, _, _) = bridge.handle_http_request(
+        "POST",
+        "/api/engine/servers/calamity-co-op/settings",
+        &bad_modpath,
+    );
+    assert_eq!(st, 400);
+
+    // 3. Link a fake local Steam tModLoader install (read-only) with bundled dotnet/8.0.0.
+    let fake_steam_tml = tmp.0.join("FakeSteamTml");
+    fs::create_dir_all(fake_steam_tml.join("dotnet").join("8.0.0"))?;
+    fs::write(fake_steam_tml.join("tModLoader.dll"), b"fake-tml-dll")?;
+    let dotnet_exe_name = if cfg!(windows) {
+        "dotnet.exe"
+    } else {
+        "dotnet"
+    };
+    fs::write(
+        fake_steam_tml
+            .join("dotnet")
+            .join("8.0.0")
+            .join(dotnet_exe_name),
+        b"fake-dotnet",
+    )?;
+    let link_req = serde_json::to_vec(&serde_json::json!({
+        "mode": "local_link",
+        "install_dir": fake_steam_tml.display().to_string()
+    }))?;
+    let (st, _, link_bytes) = bridge.handle_http_request(
+        "POST",
+        "/api/engine/servers/calamity-co-op/tmodloader/install",
+        &link_req,
+    );
+    assert_eq!(st, 200);
+    let link_json: serde_json::Value = serde_json::from_slice(&link_bytes)?;
+    assert_eq!(
+        link_json.get("dotnet_major").and_then(|v| v.as_u64()),
+        Some(8)
+    );
+
+    // 4. Import a .tmod file, verify list, toggle off, and remove.
+    let fake_mod = tmp.0.join("CalamityMod.tmod");
+    fs::write(&fake_mod, b"TMOD-fake-bytes")?;
+    let imp_req = serde_json::to_vec(&serde_json::json!({
+        "source_path": fake_mod.display().to_string(),
+        "enable": true
+    }))?;
+    let (st, _, _) = bridge.handle_http_request(
+        "POST",
+        "/api/engine/servers/calamity-co-op/tmodloader/mods/import",
+        &imp_req,
+    );
+    assert_eq!(st, 200);
+
+    let (st, _, mods_bytes) = bridge.handle_http_request(
+        "GET",
+        "/api/engine/servers/calamity-co-op/tmodloader/mods",
+        b"",
+    );
+    assert_eq!(st, 200);
+    let mods_json: serde_json::Value = serde_json::from_slice(&mods_bytes)?;
+    let installed = mods_json
+        .get("mods")
+        .and_then(|m| m.get("installed"))
+        .and_then(|a| a.as_array())
+        .ok_or("missing mods.installed")?;
+    assert_eq!(installed.len(), 1);
+    assert_eq!(
+        installed
+            .first()
+            .and_then(|m| m.get("mod_name"))
+            .and_then(|v| v.as_str()),
+        Some("CalamityMod")
+    );
+    assert_eq!(
+        installed
+            .first()
+            .and_then(|m| m.get("enabled"))
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+
+    // Server detail now reports has_binary=true, installed_mod_count=1, enabled_mod_count=1.
+    let (st, _, det_bytes) =
+        bridge.handle_http_request("GET", "/api/engine/servers/calamity-co-op", b"");
+    assert_eq!(st, 200);
+    let det_json: serde_json::Value = serde_json::from_slice(&det_bytes)?;
+    let det_srv = det_json.get("server").ok_or("missing detail server")?;
+    assert_eq!(
+        det_srv.get("has_binary").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        det_srv.get("installed_mod_count").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+    assert_eq!(
+        det_srv.get("enabled_mod_count").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+
+    let tog_req = serde_json::to_vec(&serde_json::json!({
+        "mod_name": "CalamityMod",
+        "enabled": false
+    }))?;
+    let (st, _, _) = bridge.handle_http_request(
+        "POST",
+        "/api/engine/servers/calamity-co-op/tmodloader/mods/toggle",
+        &tog_req,
+    );
+    assert_eq!(st, 200);
+
+    let del_req = serde_json::to_vec(&serde_json::json!({ "mod_name": "CalamityMod" }))?;
+    let (st, _, del_bytes) = bridge.handle_http_request(
+        "DELETE",
+        "/api/engine/servers/calamity-co-op/tmodloader/mods",
+        &del_req,
+    );
+    assert_eq!(st, 200);
+    let del_json: serde_json::Value = serde_json::from_slice(&del_bytes)?;
+    let remaining = del_json
+        .get("mods")
+        .and_then(|m| m.get("installed"))
+        .and_then(|a| a.as_array())
+        .ok_or("missing remaining mods")?;
+    assert!(remaining.is_empty());
+
+    Ok(())
+}

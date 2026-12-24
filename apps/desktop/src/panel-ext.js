@@ -1257,12 +1257,13 @@
   async function mountTerrariaProperties(container, opts = {}) {
     const settingsEndpoint = opts.settingsEndpoint;
     const displayPort = opts.localPort || 7777;
+    const tml = Boolean(opts.isTModLoader);
 
     container.innerHTML = `
       <div class="sh-shell">
-        <section class="panel sh-stack" aria-label="Terraria Server Config">
+        <section class="panel sh-stack" aria-label="${tml ? "tModLoader" : "Terraria"} Server Config">
           <div class="panel__head">
-            <h3 class="panel__title">Terraria <code data-ui>serverconfig.txt</code></h3>
+            <h3 class="panel__title">${tml ? "tModLoader" : "Terraria"} <code data-ui>serverconfig.txt</code></h3>
             <button type="button" id="ter-btn-save-top" class="gtt-btn gtt-btn-sm gtt-btn-primary">Save serverconfig.txt</button>
           </div>
 
@@ -1384,6 +1385,11 @@
                     <tr><td><code data-ui>port</code></td><td><code data-ui>${esc(displayPort)}</code></td><td>Managed from Server Overview / Ports</td></tr>
                     <tr><td><code data-ui>upnp</code></td><td><code data-ui>0</code> (<code data-ui>-noupnp</code>)</td><td>Blocks router UPnP port forwarding (SEC-012 / ADR-025)</td></tr>
                     <tr><td><code data-ui>worldpath</code></td><td><code data-ui>servers/&lt;slug&gt;/worlds/</code></td><td>Confined per-server world folder (SRV-010)</td></tr>
+                    ${
+                      tml
+                        ? `<tr><td><code data-ui>modpath</code></td><td><code data-ui>servers/&lt;slug&gt;/mods/</code></td><td>Confined per-server .tmod and enabled.json folder (ADR-026)</td></tr>`
+                        : ""
+                    }
                     <tr><td><code data-ui>password</code></td><td><code data-ui>Vault-only (stdin)</code></td><td>Never stored plaintext in serverconfig.txt (SEC-002)</td></tr>
                   </tbody>
                 </table>
@@ -1392,7 +1398,7 @@
           </details>
 
           <div class="sh-actions sh-actions--between">
-            <p class="sh-caption">Protected keys (<code data-ui>ip=127.0.0.1</code>, <code data-ui>port</code>, <code data-ui>upnp=0</code>, <code data-ui>worldpath</code>, <code data-ui>banlist</code>, <code data-ui>password</code>) stay locked.</p>
+            <p class="sh-caption">Protected keys (<code data-ui>ip=127.0.0.1</code>, <code data-ui>port</code>, <code data-ui>upnp=0</code>, <code data-ui>worldpath</code>${tml ? `, <code data-ui>modpath</code>` : ""}, <code data-ui>banlist</code>, <code data-ui>password</code>) stay locked.</p>
             <button type="button" id="ter-btn-save" class="gtt-btn gtt-btn-primary">Save serverconfig.txt</button>
           </div>
         </section>
@@ -1584,6 +1590,476 @@
   }
 
   // =========================================================================
+  // 5c. TMODLOADER RUNTIME SETUP & INTERACTIVE MODS MANAGER (`ADR-026`)
+  // =========================================================================
+  async function mountTModLoaderBinarySetup(container, slug, srv, onInstalled) {
+    if (!container) return;
+    const encSlug = encodeURIComponent(slug);
+    container.innerHTML = `
+      <div class="sh-stack">
+        <div class="sh-field">
+          <label class="field-label">Option A — Link Local Steam / Custom <code data-ui>tModLoader</code> Install (Recommended · Read-Only, Zero Duplication)</label>
+          <div id="tml-detected-list" class="sh-stack">
+            <span class="sh-caption">Scanning local Steam libraries for tModLoader &amp; .NET 8+…</span>
+          </div>
+          <div class="copy-field-container">
+            <input id="tml-local-dir" class="field-input sh-input-grow" type="text" value="${esc(srv.tmodloader_install_dir || "")}" placeholder="e.g. C:\\Program Files (x86)\\Steam\\steamapps\\common\\tModLoader" ${srv.running ? "disabled" : ""} />
+            <button type="button" id="tml-btn-link-local" class="gtt-btn gtt-btn-primary" ${srv.running ? "disabled" : ""}>Link Local Install</button>
+          </div>
+          <span class="sh-caption">Runs <code data-ui>tModLoader.dll -server -nosteam -noupnp</code> read-only while confining worlds, mods, configs, and logs inside <code data-ui>servers/${esc(slug)}/</code>.</span>
+        </div>
+
+        <details class="sh-group">
+          <summary class="sh-group__summary">
+            <span>Option B — Download Standalone Official GitHub <code data-ui>tModLoader.zip</code> (SHA-256 Verified)</span>
+            <span class="sh-group__meta">SRV-002</span>
+          </summary>
+          <div class="sh-group__body sh-stack">
+            <div class="sh-grid-wide">
+              <div class="sh-field">
+                <label class="field-label" for="tml-gh-tag">GitHub Release Tag (e.g. 2025.06.3.0)</label>
+                <input id="tml-gh-tag" class="field-input" maxlength="32" placeholder="2025.06.3.0" ${srv.running ? "disabled" : ""} />
+              </div>
+              <div class="sh-field">
+                <label class="field-label" for="tml-gh-sha256">Expected SHA-256 (64 hex chars, required)</label>
+                <input id="tml-gh-sha256" class="field-input" maxlength="64" placeholder="64-character hex SHA-256 of tModLoader.zip" ${srv.running ? "disabled" : ""} />
+              </div>
+            </div>
+            <div class="sh-actions">
+              <button type="button" id="tml-btn-dl-gh" class="gtt-btn gtt-btn-secondary" ${srv.running ? "disabled" : ""}>Download &amp; Verify GitHub ZIP</button>
+            </div>
+          </div>
+        </details>
+
+        <span id="tml-install-status" class="sh-caption">${
+          srv.has_binary
+            ? srv.tmodloader_install_dir
+              ? `Linked read-only to ${esc(srv.tmodloader_install_dir)}.`
+              : `Standalone runtime installed (${esc(srv.server_version || "github_zip")} · ${esc(srv.binary_source || "verified")}).`
+            : "Link your Steam tModLoader folder or download an official GitHub release ZIP to launch."
+        }</span>
+      </div>
+    `;
+
+    const setStatus = (msg) => {
+      const el = document.getElementById("tml-install-status");
+      if (el) el.textContent = msg;
+    };
+
+    try {
+      const sources = await api("GET", "/api/engine/tmodloader/sources");
+      const detBox = document.getElementById("tml-detected-list");
+      if (detBox) {
+        detBox.textContent = "";
+        const installs = Array.isArray(sources.local_installs) ? sources.local_installs : [];
+        if (installs.length === 0) {
+          const msg = document.createElement("span");
+          msg.className = "sh-caption";
+          msg.textContent =
+            "No Steam tModLoader install auto-detected; paste your tModLoader folder path below or use Option B.";
+          detBox.appendChild(msg);
+        } else {
+          for (const inst of installs) {
+            const row = document.createElement("div");
+            row.className = "sh-approval-row";
+            const info = document.createElement("div");
+            info.className = "sh-detected-info";
+            const lbl = document.createElement("strong");
+            lbl.textContent = `${inst.source_label}: ${inst.install_dir}`;
+            const sub = document.createElement("span");
+            sub.className = "sh-caption";
+            sub.textContent = inst.dotnet_major
+              ? `.NET ${inst.dotnet_major} runtime detected (${inst.dotnet_path || "ready"})`
+              : "No .NET 8+ runtime detected yet — launch tModLoader once in Steam or install .NET 8 Runtime.";
+            info.append(lbl, sub);
+
+            const isLinked =
+              srv.tmodloader_install_dir &&
+              srv.tmodloader_install_dir.trim().toLowerCase() ===
+                String(inst.install_dir || "").trim().toLowerCase();
+            if (isLinked) {
+              const pillEl = document.createElement("span");
+              pillEl.className = "pill pill--ok";
+              pillEl.textContent = "Linked";
+              row.append(info, pillEl);
+            } else {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "gtt-btn gtt-btn-xs gtt-btn-primary";
+              btn.textContent = "Use Local Install";
+              btn.disabled = Boolean(srv.running);
+              btn.onclick = () =>
+                withBusyButton(btn, "Linking…", async () => {
+                  try {
+                    setStatus(`Validating ${inst.install_dir}…`);
+                    const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/install`, {
+                      mode: "local_link",
+                      install_dir: inst.install_dir,
+                    });
+                    setStatus(`Linked tModLoader (.NET ${res.dotnet_major} verified).`);
+                    if (onInstalled) await onInstalled(res);
+                  } catch (e) { setStatus(`Link failed: ${e.message}`); }
+                });
+              row.append(info, btn);
+            }
+            detBox.appendChild(row);
+          }
+        }
+      }
+    } catch (e) {
+      const detBox = document.getElementById("tml-detected-list");
+      if (detBox) detBox.textContent = `Could not scan local tModLoader installs: ${e.message}`;
+    }
+
+    const linkBtn = document.getElementById("tml-btn-link-local");
+    linkBtn.onclick = () =>
+      withBusyButton(linkBtn, "Linking…", async () => {
+        const dir = document.getElementById("tml-local-dir").value.trim();
+        if (!dir) return setStatus("Enter the path to your tModLoader folder first.");
+        try {
+          setStatus("Validating tModLoader.dll and .NET 8+ runtime…");
+          const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/install`, {
+            mode: "local_link",
+            install_dir: dir,
+          });
+          setStatus(`Linked tModLoader (.NET ${res.dotnet_major} verified).`);
+          if (onInstalled) await onInstalled(res);
+        } catch (e) { setStatus(`Link failed: ${e.message}`); }
+      });
+
+    const dlBtn = document.getElementById("tml-btn-dl-gh");
+    dlBtn.onclick = () =>
+      withBusyButton(dlBtn, "Downloading…", async () => {
+        const tag = document.getElementById("tml-gh-tag").value.trim();
+        const sha = document.getElementById("tml-gh-sha256").value.trim();
+        if (!tag) return setStatus("Enter a GitHub release tag (e.g. 2025.06.3.0) first.");
+        if (!sha) return setStatus("Enter the 64-character SHA-256 digest of tModLoader.zip.");
+        try {
+          setStatus(`Downloading official tModLoader v${tag} ZIP and verifying SHA-256…`);
+          const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/install`, {
+            mode: "github_zip",
+            release_tag: tag,
+            expected_sha256: sha,
+          });
+          setStatus(`Installed tModLoader ${res.version_label} (${res.files_installed} files, SHA-256 verified).`);
+          if (onInstalled) await onInstalled(res);
+        } catch (e) { setStatus(`Download failed: ${e.message}`); }
+      });
+  }
+
+  async function mountTModLoaderModsTab(container, slug, srv, onChanged) {
+    const encSlug = encodeURIComponent(slug);
+    container.innerHTML = `
+      <div class="sh-stack">
+        <section class="panel sh-stack" aria-label="Installed Server Mods">
+          <div class="panel__head">
+            <div>
+              <h3 class="panel__title">Installed Server Mods (<code data-ui>servers/${esc(slug)}/mods/</code>)</h3>
+              <span class="panel__sub">Toggle mods on or off in <code data-ui>enabled.json</code>. ${srv.running ? "Stop the server to change mods." : "Clients joining in tModLoader automatically download/sync enabled mods."}</span>
+            </div>
+            <button type="button" id="tml-btn-mods-refresh" class="gtt-btn gtt-btn-xs gtt-btn-secondary">Refresh</button>
+          </div>
+          <div id="tml-missing-mods-warn" class="disclosure-callout" role="note" hidden></div>
+          <div id="tml-installed-mods-list" class="sh-stack">
+            <span class="sh-caption">Loading installed mods…</span>
+          </div>
+        </section>
+
+        <section class="panel sh-stack" aria-label="Import Saved tModLoader ModPack">
+          <div class="panel__head">
+            <div>
+              <h3 class="panel__title">1-Click Import ModPack</h3>
+              <span class="panel__sub">Auto-detects packs from <code data-ui>Documents\\My Games\\Terraria\\tModLoader\\ModPacks</code> and resolves Steam Workshop (<code data-ui>1281930</code>) &amp; local <code data-ui>.tmod</code> files automatically.</span>
+            </div>
+          </div>
+          <div id="tml-modpacks-list" class="sh-stack">
+            <span class="sh-caption">Scanning saved ModPacks…</span>
+          </div>
+          <div class="copy-field-container">
+            <input id="tml-pack-path-input" class="field-input sh-input-grow" type="text" placeholder="Full path to a ModPack folder (containing enabled.json)" ${srv.running ? "disabled" : ""} />
+            <button type="button" id="tml-btn-import-pack" class="gtt-btn gtt-btn-secondary" ${srv.running ? "disabled" : ""}>Import ModPack</button>
+          </div>
+        </section>
+
+        <section class="panel sh-stack" aria-label="Add Individual Mods from Local or Steam Workshop">
+          <div class="panel__head">
+            <div>
+              <h3 class="panel__title">Add Mods from Local &amp; Steam Workshop</h3>
+              <span class="panel__sub">Stages <code data-ui>.tmod</code> copies into <code data-ui>servers/${esc(slug)}/mods/</code> and enables them in <code data-ui>enabled.json</code>.</span>
+            </div>
+          </div>
+          <div class="copy-field-container">
+            <input id="tml-mod-search" class="field-input sh-input-grow" type="search" placeholder="Filter detected Steam Workshop &amp; local mods by name or Workshop ID…" />
+          </div>
+          <div id="tml-available-mods-list" class="sh-stack">
+            <span class="sh-caption">Scanning local Mods &amp; Steam Workshop (1281930)…</span>
+          </div>
+          <div class="copy-field-container">
+            <input id="tml-manual-tmod-path" class="field-input sh-input-grow" type="text" placeholder="Full path to a .tmod file" ${srv.running ? "disabled" : ""} />
+            <button type="button" id="tml-btn-import-tmod" class="gtt-btn gtt-btn-secondary" ${srv.running ? "disabled" : ""}>Import .tmod</button>
+          </div>
+        </section>
+      </div>
+    `;
+
+    let availableModsCache = [];
+    let installedNamesLower = new Set();
+
+    const renderInstalled = (modsStatus) => {
+      const box = document.getElementById("tml-installed-mods-list");
+      const warn = document.getElementById("tml-missing-mods-warn");
+      if (!box) return;
+      box.textContent = "";
+      const installed = (modsStatus && Array.isArray(modsStatus.installed)) ? modsStatus.installed : [];
+      const missing = (modsStatus && Array.isArray(modsStatus.missing_enabled)) ? modsStatus.missing_enabled : [];
+      installedNamesLower = new Set(installed.map((m) => String(m.mod_name || "").toLowerCase()));
+
+      if (warn) {
+        if (missing.length > 0) {
+          warn.hidden = false;
+          warn.textContent = `Enabled in enabled.json but missing .tmod file(s): ${missing.join(", ")}. Subscribe in Steam tModLoader or import the .tmod files below.`;
+        } else {
+          warn.hidden = true;
+          warn.textContent = "";
+        }
+      }
+
+      if (installed.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "sh-caption";
+        empty.textContent = "No .tmod files staged yet. Import a ModPack or add mods from Steam Workshop below.";
+        box.appendChild(empty);
+        return;
+      }
+
+      for (const m of installed) {
+        const row = document.createElement("div");
+        row.className = "sh-approval-row";
+
+        const label = document.createElement("label");
+        label.className = "checkbox-label";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(m.enabled);
+        cb.disabled = Boolean(srv.running);
+        cb.onchange = async () => {
+          try {
+            const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/mods/toggle`, {
+              mod_name: m.mod_name,
+              enabled: cb.checked,
+            });
+            notify(`${cb.checked ? "Enabled" : "Disabled"} ${m.mod_name} in enabled.json.`, "ok");
+            renderInstalled(res.mods);
+            if (onChanged) await onChanged();
+          } catch (e) {
+            cb.checked = !cb.checked;
+            notify(e.message, "err");
+          }
+        };
+        const text = document.createElement("span");
+        text.textContent = `${m.mod_name} (${formatBytes(m.size_bytes)})`;
+        label.append(cb, text);
+
+        const actions = document.createElement("div");
+        actions.className = "sh-actions";
+        const statePill = document.createElement("span");
+        statePill.className = `pill ${m.enabled ? "pill--ok" : "pill--idle"}`;
+        statePill.textContent = m.enabled ? "Enabled" : "Disabled";
+
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "gtt-btn gtt-btn-xs gtt-btn-secondary";
+        rmBtn.textContent = "Remove";
+        rmBtn.disabled = Boolean(srv.running);
+        armTwoStepConfirm(rmBtn, "Confirm Remove", () =>
+          withBusyButton(rmBtn, "Removing…", async () => {
+            try {
+              const res = await api("DELETE", `/api/engine/servers/${encSlug}/tmodloader/mods`, {
+                mod_name: m.mod_name,
+              });
+              notify(`Removed ${m.mod_name}.`, "ok");
+              renderInstalled(res.mods);
+              renderAvailable(document.getElementById("tml-mod-search")?.value || "");
+              if (onChanged) await onChanged();
+            } catch (e) { notify(e.message, "err"); }
+          })
+        );
+        actions.append(statePill, rmBtn);
+        row.append(label, actions);
+        box.appendChild(row);
+      }
+    };
+
+    const renderAvailable = (query) => {
+      const box = document.getElementById("tml-available-mods-list");
+      if (!box) return;
+      box.textContent = "";
+      const q = String(query || "").trim().toLowerCase();
+      const filtered = availableModsCache.filter((m) => {
+        if (!q) return true;
+        return (
+          String(m.mod_name || "").toLowerCase().includes(q) ||
+          String(m.workshop_id || "").toLowerCase().includes(q) ||
+          String(m.source_label || "").toLowerCase().includes(q)
+        );
+      });
+      if (filtered.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "sh-caption";
+        empty.textContent = availableModsCache.length === 0
+          ? "No local or Steam Workshop (1281930) .tmod files detected; paste a .tmod path below."
+          : "No detected mods match your filter.";
+        box.appendChild(empty);
+        return;
+      }
+
+      for (const m of filtered.slice(0, 60)) {
+        const row = document.createElement("div");
+        row.className = "sh-approval-row";
+        const info = document.createElement("div");
+        info.className = "sh-detected-info";
+        const title = document.createElement("strong");
+        title.textContent = m.mod_name;
+        const sub = document.createElement("span");
+        sub.className = "sh-caption";
+        sub.textContent = `${formatBytes(m.size_bytes)} · ${m.source_label}${m.workshop_id ? ` · Workshop #${m.workshop_id}` : ""}`;
+        info.append(title, sub);
+
+        const already = installedNamesLower.has(String(m.mod_name || "").toLowerCase());
+        if (already) {
+          const pillEl = document.createElement("span");
+          pillEl.className = "pill pill--ok";
+          pillEl.textContent = "Installed";
+          row.append(info, pillEl);
+        } else {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "gtt-btn gtt-btn-xs gtt-btn-primary";
+          btn.textContent = "Add & Enable";
+          btn.disabled = Boolean(srv.running);
+          btn.onclick = () =>
+            withBusyButton(btn, "Adding…", async () => {
+              try {
+                await api("POST", `/api/engine/servers/${encSlug}/tmodloader/mods/import`, {
+                  source_path: m.tmod_path,
+                  enable: true,
+                });
+                notify(`Added and enabled ${m.mod_name}.`, "ok");
+                await loadAll();
+                if (onChanged) await onChanged();
+              } catch (e) { notify(e.message, "err"); }
+            });
+          row.append(info, btn);
+        }
+        box.appendChild(row);
+      }
+      if (filtered.length > 60) {
+        const more = document.createElement("span");
+        more.className = "sh-caption";
+        more.textContent = `Showing first 60 of ${filtered.length} mods — type above to narrow results.`;
+        box.appendChild(more);
+      }
+    };
+
+    const doImportPack = async (packPath) => {
+      try {
+        const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/mods/import-pack`, {
+          pack_path: packPath,
+        });
+        const r = res.result || {};
+        const importedCount = Array.isArray(r.imported_mods) ? r.imported_mods.length : 0;
+        const missingCount = Array.isArray(r.missing_mods) ? r.missing_mods.length : 0;
+        const cfgCount = Number(r.configs_copied || 0);
+        notify(
+          `Imported ModPack "${r.pack_name || "pack"}": ${importedCount} mod(s) staged${cfgCount ? `, ${cfgCount} config(s)` : ""}${missingCount ? `, ${missingCount} missing` : ""}.`,
+          missingCount > 0 ? "warn" : "ok"
+        );
+        await loadAll();
+        if (onChanged) await onChanged();
+      } catch (e) { notify(e.message, "err"); }
+    };
+
+    const loadAll = async () => {
+      try {
+        const [modsRes, sourcesRes] = await Promise.all([
+          api("GET", `/api/engine/servers/${encSlug}/tmodloader/mods`),
+          api("GET", "/api/engine/tmodloader/sources"),
+        ]);
+        renderInstalled(modsRes.mods);
+
+        const packsBox = document.getElementById("tml-modpacks-list");
+        if (packsBox) {
+          packsBox.textContent = "";
+          const packs = Array.isArray(sourcesRes.modpacks) ? sourcesRes.modpacks : [];
+          if (packs.length === 0) {
+            const empty = document.createElement("span");
+            empty.className = "sh-caption";
+            empty.textContent =
+              "No saved ModPacks found in Documents\\My Games\\Terraria\\tModLoader\\ModPacks. Save one in-game via Workshop → Mod Packs, or add individual mods below.";
+            packsBox.appendChild(empty);
+          } else {
+            for (const pack of packs) {
+              const row = document.createElement("div");
+              row.className = "sh-approval-row";
+              const info = document.createElement("div");
+              info.className = "sh-detected-info";
+              const title = document.createElement("strong");
+              title.textContent = pack.name;
+              const sub = document.createElement("span");
+              sub.className = "sh-caption";
+              const count = Array.isArray(pack.enabled_mods) ? pack.enabled_mods.length : 0;
+              sub.textContent = `${count} mod${count === 1 ? "" : "s"}${pack.has_mod_configs ? " · includes ModConfigs" : ""} · ${pack.source_label}`;
+              info.append(title, sub);
+
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "gtt-btn gtt-btn-xs gtt-btn-primary";
+              btn.textContent = "Import ModPack";
+              btn.disabled = Boolean(srv.running);
+              btn.onclick = () => withBusyButton(btn, "Importing…", () => doImportPack(pack.pack_dir));
+              row.append(info, btn);
+              packsBox.appendChild(row);
+            }
+          }
+        }
+
+        availableModsCache = Array.isArray(sourcesRes.available_mods) ? sourcesRes.available_mods : [];
+        renderAvailable(document.getElementById("tml-mod-search")?.value || "");
+      } catch (e) {
+        notify(`Could not load tModLoader mods: ${e.message}`, "err");
+      }
+    };
+
+    document.getElementById("tml-btn-mods-refresh").onclick = () => loadAll();
+    document.getElementById("tml-mod-search").oninput = (ev) => renderAvailable(ev.target.value);
+    const importPackBtn = document.getElementById("tml-btn-import-pack");
+    importPackBtn.onclick = () =>
+      withBusyButton(importPackBtn, "Importing…", async () => {
+        const p = document.getElementById("tml-pack-path-input").value.trim();
+        if (!p) return notify("Enter the full path to a ModPack folder first.", "warn");
+        await doImportPack(p);
+      });
+    const importTmodBtn = document.getElementById("tml-btn-import-tmod");
+    importTmodBtn.onclick = () =>
+      withBusyButton(importTmodBtn, "Importing…", async () => {
+        const p = document.getElementById("tml-manual-tmod-path").value.trim();
+        if (!p) return notify("Enter the full path to a .tmod file first.", "warn");
+        try {
+          const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/mods/import`, {
+            source_path: p,
+            enable: true,
+          });
+          document.getElementById("tml-manual-tmod-path").value = "";
+          notify(`Imported and enabled ${res.mod.mod_name}.`, "ok");
+          await loadAll();
+          if (onChanged) await onChanged();
+        } catch (e) { notify(e.message, "err"); }
+      });
+
+    await loadAll();
+  }
+
+  // =========================================================================
   // 6. SERVER -> MY SERVERS HUB & DEDICATED PER-SERVER MANAGER
   // =========================================================================
   let selectedServerSlug = null;
@@ -1599,8 +2075,12 @@
     }
   }
 
+  function isTModLoader(srv) {
+    return Boolean(srv && srv.game_profile_id === "tmodloader");
+  }
+
   function isTerraria(srv) {
-    return Boolean(srv && srv.game_profile_id === "terraria");
+    return Boolean(srv && (srv.game_profile_id === "terraria" || srv.game_profile_id === "tmodloader"));
   }
 
   function hasServerBinary(srv) {
@@ -1746,7 +2226,7 @@
         <div class="sheet-header">
           <div class="sheet-header__titles">
             <h2 class="sheet-title">My Game Servers</h2>
-            <p class="sheet-subtitle">${runningCount} running · ${servers.length} total local server${servers.length === 1 ? "" : "s"} (Minecraft Java &amp; Terraria) · Each server runs independently on its own local loopback port.</p>
+            <p class="sheet-subtitle">${runningCount} running · ${servers.length} total local server${servers.length === 1 ? "" : "s"} (Minecraft Java, Terraria &amp; tModLoader) · Each server runs independently on its own local loopback port.</p>
           </div>
           <div class="sheet-header__actions">
             <span id="ext-status-banner" class="pill ${loadErr ? "pill--warn" : "pill--ok"}" role="status" aria-live="polite">${loadErr ? esc(loadErr) : "Synced"}</span>
@@ -1770,6 +2250,7 @@
                 <select id="mc-new-game" class="field-input">
                   <option value="minecraft-java" selected>Minecraft: Java Edition</option>
                   <option value="terraria">Terraria (Vanilla)</option>
+                  <option value="tmodloader">Terraria (tModLoader / Modded)</option>
                 </select>
               </div>
               <div class="sh-field">
@@ -1849,7 +2330,7 @@
             ? `
           <div class="mc-empty-state">
             <strong>No game servers created yet</strong>
-            <span class="sh-caption">Create your first Minecraft: Java Edition or Terraria server above. You can host multiple worlds concurrently on separate ports.</span>
+            <span class="sh-caption">Create your first Minecraft: Java Edition, Vanilla Terraria, or Modded Terraria (tModLoader) server above. You can host multiple worlds concurrently on separate ports.</span>
           </div>
         `
             : `
@@ -1858,19 +2339,26 @@
               .map((srv) => {
                 const pill = describeServerPill(srv);
                 const terraria = isTerraria(srv);
+                const tml = isTModLoader(srv);
                 const binReady = hasServerBinary(srv);
                 const startReady = canStartServer(srv);
-                const verText = terraria
+                const verText = tml
                   ? srv.server_version
-                    ? `Terraria ${srv.server_version}`
+                    ? `tModLoader ${srv.server_version}`
                     : binReady
-                      ? "TerrariaServer.exe Ready"
-                      : "No Binary"
-                  : srv.mc_version
-                    ? `MC ${srv.mc_version}`
-                    : binReady
-                      ? "JAR Installed"
-                      : "No JAR";
+                      ? "tModLoader Ready"
+                      : "No Runtime"
+                  : terraria
+                    ? srv.server_version
+                      ? `Terraria ${srv.server_version}`
+                      : binReady
+                        ? "TerrariaServer.exe Ready"
+                        : "No Binary"
+                    : srv.mc_version
+                      ? `MC ${srv.mc_version}`
+                      : binReady
+                        ? "JAR Installed"
+                        : "No JAR";
                 return `
                   <article class="mc-server-card" data-server-slug="${esc(srv.slug)}">
                     <div class="mc-server-card__head">
@@ -1881,8 +2369,13 @@
                       <span class="pill ${pill.cls}">${esc(pill.label)}</span>
                     </div>
                     <div class="mc-server-card__pills">
-                      <span class="pill pill--idle">${terraria ? "Terraria" : "Minecraft Java"}</span>
+                      <span class="pill pill--idle">${tml ? "tModLoader" : terraria ? "Terraria" : "Minecraft Java"}</span>
                       <span class="pill pill--info">${esc(verText)}</span>
+                      ${
+                        tml
+                          ? `<span class="pill pill--ok">${esc(srv.enabled_mod_count || 0)} mod${Number(srv.enabled_mod_count || 0) === 1 ? "" : "s"}</span>`
+                          : ""
+                      }
                       ${
                         terraria
                           ? `<span class="pill pill--ok">UPnP Off</span>${srv.linked_world_sync ? `<span class="pill pill--ok">Two-Way Sync</span>` : ""}`
@@ -1905,7 +2398,7 @@
                       ${
                         srv.running
                           ? `<button type="button" class="gtt-btn gtt-btn-destructive gtt-btn-sm" data-mc-stop="${esc(srv.slug)}">Stop</button>`
-                          : `<button type="button" class="gtt-btn gtt-btn-secondary gtt-btn-sm" data-mc-start="${esc(srv.slug)}" ${!startReady ? `disabled title="${terraria ? "Open Manage Server to import or download TerrariaServer.exe" : "Open Manage Server to download server.jar and confirm EULA"}"` : ""}>Start</button>`
+                          : `<button type="button" class="gtt-btn gtt-btn-secondary gtt-btn-sm" data-mc-start="${esc(srv.slug)}" ${!startReady ? `disabled title="${tml ? "Open Manage Server to link Steam tModLoader or download a GitHub ZIP" : terraria ? "Open Manage Server to import or download TerrariaServer.exe" : "Open Manage Server to download server.jar and confirm EULA"}"` : ""}>Start</button>`
                       }
                     </div>
                   </article>
@@ -1933,7 +2426,9 @@
 
     const gameSelect = document.getElementById("mc-new-game");
     const syncCreateFormForGame = () => {
-      const terraria = gameSelect && gameSelect.value === "terraria";
+      const val = gameSelect ? gameSelect.value : "minecraft-java";
+      const tml = val === "tmodloader";
+      const terraria = val === "terraria" || tml;
       const portIn = document.getElementById("mc-new-port");
       const maxIn = document.getElementById("mc-new-max");
       const presetSel = document.getElementById("mc-new-preset");
@@ -1949,7 +2444,13 @@
       }
       if (ramWrap) ramWrap.hidden = terraria;
       if (terFields) terFields.hidden = !terraria;
-      if (nameIn) nameIn.placeholder = terraria ? "e.g. Boss Rush Co-op" : "e.g. Friday Survival SMP";
+      if (nameIn) {
+        nameIn.placeholder = tml
+          ? "e.g. Calamity Co-op"
+          : terraria
+            ? "e.g. Boss Rush Co-op"
+            : "e.g. Friday Survival SMP";
+      }
       if (presetSel) {
         presetSel.innerHTML = terraria
           ? `<option value="classic-coop">Classic Co-op</option><option value="expert-coop">Expert Co-op</option><option value="master">Master Challenge</option><option value="journey">Journey Sandbox</option>`
@@ -1961,9 +2462,11 @@
           : `<option value="peaceful">Peaceful</option><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option>`;
       }
       if (hint) {
-        hint.textContent = terraria
-          ? "Creates a hardened serverconfig.txt (ip=127.0.0.1, upnp=0). Next, import Steam TerrariaServer.exe or download a SHA-256 verified ZIP."
-          : "After creating, open its manager to confirm the EULA, download a Mojang version, and launch.";
+        hint.textContent = tml
+          ? "Creates a confined tModLoader folder (ip=127.0.0.1, upnp=0, -nosteam, locked modpath). Next, link Steam tModLoader and import your ModPack or Workshop mods."
+          : terraria
+            ? "Creates a hardened serverconfig.txt (ip=127.0.0.1, upnp=0). Next, import Steam TerrariaServer.exe or download a SHA-256 verified ZIP."
+            : "After creating, open its manager to confirm the EULA, download a Mojang version, and launch.";
       }
     };
     if (gameSelect) gameSelect.onchange = syncCreateFormForGame;
@@ -1999,7 +2502,7 @@
             max_players: Number(document.getElementById("mc-new-max").value),
             difficulty: document.getElementById("mc-new-diff").value,
           };
-          if (gameId === "terraria") {
+          if (gameId === "terraria" || gameId === "tmodloader") {
             payload.world_name = document.getElementById("mc-new-world-name").value.trim() || undefined;
             payload.world_size = document.getElementById("mc-new-world-size").value;
             payload.seed = document.getElementById("mc-new-seed").value.trim() || undefined;
@@ -2093,11 +2596,15 @@
     }
 
     const terraria = isTerraria(srv);
+    const tml = isTModLoader(srv);
     const binReady = hasServerBinary(srv);
     const startReady = canStartServer(srv);
     const pill = describeServerPill(srv);
     const encSlug = encodeURIComponent(slug);
     const backups = Array.isArray(srv.backups) ? srv.backups : [];
+    if (!tml && selectedServerTab === "mods") {
+      selectedServerTab = "overview";
+    }
 
     container.innerHTML = `
       <div class="sh-shell">
@@ -2105,8 +2612,9 @@
           <div class="sheet-header__titles">
             <div class="sh-inline-row">
               <button type="button" id="mc-btn-back-list" class="gtt-btn gtt-btn-xs gtt-btn-secondary">← All Servers</button>
-              <span class="pill pill--idle">${terraria ? "Terraria" : "Minecraft Java"}</span>
+              <span class="pill pill--idle">${tml ? "tModLoader" : terraria ? "Terraria" : "Minecraft Java"}</span>
               <span class="pill ${pill.cls}">${esc(pill.label)}</span>
+              ${tml ? `<span class="pill pill--info">${esc(srv.enabled_mod_count || 0)}/${esc(srv.installed_mod_count || 0)} mods</span>` : ""}
               ${terraria && srv.linked_world_sync ? `<span class="pill pill--ok">Two-Way Sync</span>` : ""}
               <span id="ext-status-banner" class="pill pill--info" role="status" aria-live="polite">Ready</span>
             </div>
@@ -2128,11 +2636,13 @@
             <span class="mc-stat-label">Server Status</span>
             <span class="mc-stat-val">${esc(pill.label)}</span>
             <span class="mc-stat-sub">${
-              terraria
-                ? `UPnP disabled (upnp=0) · ${srv.has_terraria_password ? "Vault password set" : "No join password"}`
-                : srv.eula_accepted
-                  ? "EULA confirmed"
-                  : "Confirm EULA to launch"
+              tml
+                ? `UPnP off · -nosteam · ${srv.has_terraria_password ? "Vault password set" : "No join password"}`
+                : terraria
+                  ? `UPnP disabled (upnp=0) · ${srv.has_terraria_password ? "Vault password set" : "No join password"}`
+                  : srv.eula_accepted
+                    ? "EULA confirmed"
+                    : "Confirm EULA to launch"
             }</span>
           </div>
           <div class="mc-stat-cell">
@@ -2143,28 +2653,41 @@
           <div class="mc-stat-cell">
             <span class="mc-stat-label">Runtime &amp; Backups</span>
             <span class="mc-stat-val">${
-              terraria
+              tml
                 ? srv.server_version
-                  ? `Terraria ${esc(srv.server_version)}`
+                  ? `tModLoader ${esc(srv.server_version)}`
                   : binReady
-                    ? "TerrariaServer.exe ready"
-                    : "No binary installed"
-                : srv.mc_version
-                  ? `MC ${esc(srv.mc_version)}`
-                  : binReady
-                    ? "server.jar ready"
-                    : "No JAR installed"
+                    ? "tModLoader ready"
+                    : "No runtime linked"
+                : terraria
+                  ? srv.server_version
+                    ? `Terraria ${esc(srv.server_version)}`
+                    : binReady
+                      ? "TerrariaServer.exe ready"
+                      : "No binary installed"
+                  : srv.mc_version
+                    ? `MC ${esc(srv.mc_version)}`
+                    : binReady
+                      ? "server.jar ready"
+                      : "No JAR installed"
             }</span>
             <span class="mc-stat-sub">${
-              terraria
-                ? `${srv.confirmed_players || 0} confirmed player(s) · ${backups.length} backup${backups.length === 1 ? "" : "s"} · ${srv.daily_backup_enabled !== false ? "Daily on" : "Daily off"}`
-                : `${esc(srv.memory_mb)} MB RAM · ${backups.length} backup${backups.length === 1 ? "" : "s"} · ${srv.daily_backup_enabled !== false ? "Daily on" : "Daily off"}`
+              tml
+                ? `${srv.enabled_mod_count || 0} mod(s) enabled · ${srv.confirmed_players || 0} player(s) · ${backups.length} backup${backups.length === 1 ? "" : "s"}`
+                : terraria
+                  ? `${srv.confirmed_players || 0} confirmed player(s) · ${backups.length} backup${backups.length === 1 ? "" : "s"} · ${srv.daily_backup_enabled !== false ? "Daily on" : "Daily off"}`
+                  : `${esc(srv.memory_mb)} MB RAM · ${backups.length} backup${backups.length === 1 ? "" : "s"} · ${srv.daily_backup_enabled !== false ? "Daily on" : "Daily off"}`
             }</span>
           </div>
         </div>
 
         <div class="sh-tabs" role="tablist" aria-label="Server Manager Sections">
           <button type="button" class="sh-tab" role="tab" data-mc-tab="overview" aria-selected="${selectedServerTab === "overview" ? "true" : "false"}">Overview &amp; Setup</button>
+          ${
+            tml
+              ? `<button type="button" class="sh-tab" role="tab" data-mc-tab="mods" aria-selected="${selectedServerTab === "mods" ? "true" : "false"}"><span>Mods</span><span class="pill pill--idle">${esc(srv.enabled_mod_count || 0)}</span></button>`
+              : ""
+          }
           <button type="button" class="sh-tab" role="tab" data-mc-tab="properties" aria-selected="${selectedServerTab === "properties" ? "true" : "false"}">${terraria ? "serverconfig.txt" : "Properties"}</button>
           <button type="button" class="sh-tab" role="tab" data-mc-tab="console" aria-selected="${selectedServerTab === "console" ? "true" : "false"}">Console</button>
           <button type="button" class="sh-tab" role="tab" data-mc-tab="whitelist" aria-selected="${selectedServerTab === "whitelist" ? "true" : "false"}">${terraria ? "Banlist" : "Whitelist"}</button>
@@ -2251,11 +2774,22 @@
     scheduleStartupPoll();
 
     const tabBody = document.getElementById("mc-tab-body");
+    if (selectedServerTab === "mods" && tml) {
+      await mountTModLoaderModsTab(tabBody, slug, srv, async () => {
+        // Keep top summary pills in sync after mod mutations without resetting scroll.
+        try {
+          const fresh = await api("GET", `/api/engine/servers/${encSlug}`);
+          if (fresh && fresh.server) srv = fresh.server;
+        } catch (_) {}
+      });
+      return;
+    }
     if (selectedServerTab === "properties") {
       if (terraria) {
         await mountTerrariaProperties(tabBody, {
           settingsEndpoint: `/api/engine/servers/${encSlug}/settings`,
           localPort: srv.local_port,
+          isTModLoader: tml,
         });
       } else {
         await mountServerProperties(tabBody, {
@@ -2277,9 +2811,11 @@
           <pre id="mc-console-logs" class="sh-code-box sh-console"></pre>
           <form id="mc-console-form" class="copy-field-container">
             <input id="mc-console-input" class="field-input sh-input-grow" maxlength="512" placeholder="${
-              terraria
-                ? "Send single-line Terraria command (e.g. playing, say Hello, save, dawn, kick Player, ban Player)"
-                : "Send single-line command (e.g. list, say Hello, whitelist add Alex)"
+              tml
+                ? "Send single-line tModLoader command (e.g. modlist, playing, say Hello, save, dawn, kick Player, ban Player)"
+                : terraria
+                  ? "Send single-line Terraria command (e.g. playing, say Hello, save, dawn, kick Player, ban Player)"
+                  : "Send single-line command (e.g. list, say Hello, whitelist add Alex)"
             }" ${srv.running ? "" : "disabled"} />
             <button type="submit" id="mc-btn-console-send" class="gtt-btn gtt-btn-primary" ${srv.running ? "" : "disabled"}>Send</button>
           </form>
@@ -2593,22 +3129,26 @@
         ${
           terraria
             ? `
-          <section class="panel sh-stack" aria-label="Terraria Binary Setup">
+          <section class="panel sh-stack" aria-label="${tml ? "tModLoader Runtime Setup" : "Terraria Binary Setup"}">
             <div class="panel__head">
               <div>
-                <h3 class="panel__title">Terraria Dedicated Server Binary</h3>
-                <span class="panel__sub">Import your local Steam/GOG <code data-ui>TerrariaServer.exe</code> or download a SHA-256 verified official ZIP</span>
+                <h3 class="panel__title">${tml ? "tModLoader Dedicated Server Runtime" : "Terraria Dedicated Server Binary"}</h3>
+                <span class="panel__sub">${
+                  tml
+                    ? "Link your local Steam tModLoader install (read-only, .NET 8+) or download a SHA-256 verified official GitHub ZIP"
+                    : "Import your local Steam/GOG <code data-ui>TerrariaServer.exe</code> or download a SHA-256 verified official ZIP"
+                }</span>
               </div>
-              <span class="pill ${binReady ? "pill--ok" : "pill--warn"}">${binReady ? "Binary Ready" : "Binary Required"}</span>
+              <span class="pill ${binReady ? "pill--ok" : "pill--warn"}">${binReady ? (tml ? "Runtime Ready" : "Binary Ready") : (tml ? "Runtime Required" : "Binary Required")}</span>
             </div>
-            <div id="ter-srv-installer"></div>
+            <div id="${tml ? "tml-srv-installer" : "ter-srv-installer"}"></div>
           </section>
 
-          <section class="panel sh-stack" aria-label="Terraria Existing World Import and Sync">
+          <section class="panel sh-stack" aria-label="${tml ? "tModLoader" : "Terraria"} Existing World Import and Sync">
             <div class="panel__head">
               <div>
-                <h3 class="panel__title">Import Existing World &amp; Two-Way Sync (<code data-ui>.wld</code>)</h3>
-                <span class="panel__sub">Import a single-player Terraria world and keep your original <code data-ui>.wld</code> updated atomically on start, stop, manual Sync, and daily backup.</span>
+                <h3 class="panel__title">Import Existing World &amp; Two-Way Sync (<code data-ui>${tml ? ".wld + .twld" : ".wld"}</code>)</h3>
+                <span class="panel__sub">Import a single-player ${tml ? "tModLoader" : "Terraria"} world and keep your original <code data-ui>${tml ? ".wld/.twld" : ".wld"}</code> updated atomically on start, stop, manual Sync, and daily backup.</span>
               </div>
               <span class="pill ${srv.linked_world_sync ? "pill--ok" : "pill--idle"}">${srv.linked_world_sync ? "Two-Way Linked" : "Not Linked"}</span>
             </div>
@@ -2633,11 +3173,11 @@
             }
             <div class="sh-field">
               <div class="sh-actions sh-actions--between">
-                <label class="field-label">Auto-Detected Terraria Single-Player Worlds (<code data-ui>Documents\\My Games\\Terraria\\Worlds</code>)</label>
+                <label class="field-label">Auto-Detected ${tml ? "tModLoader" : "Terraria"} Single-Player Worlds (<code data-ui>${tml ? "Documents\\My Games\\Terraria\\tModLoader\\Worlds" : "Documents\\My Games\\Terraria\\Worlds"}</code>)</label>
                 <button type="button" id="ter-btn-world-rescan" class="gtt-btn gtt-btn-xs gtt-btn-secondary">Rescan</button>
               </div>
               <div id="ter-detected-worlds" class="sh-stack">
-                <span class="sh-caption">Scanning local Terraria Worlds folders…</span>
+                <span class="sh-caption">Scanning local ${tml ? "tModLoader" : "Terraria"} Worlds folders…</span>
               </div>
             </div>
             <div class="sh-stack">
@@ -2699,9 +3239,11 @@
             <button type="button" id="srv-btn-expose-stop" class="gtt-btn gtt-btn-secondary">Stop Overlay Forwarders</button>
           </div>
           <p id="srv-expose-out" class="sh-caption">${
-            terraria
-              ? "Friends join in Terraria via Multiplayer → Join via IP using your Tailscale or Radmin IP and port."
-              : "Friends join in Minecraft via Multiplayer → Direct Connection using your Tailscale or Radmin IP:Port."
+            tml
+              ? "Friends join in tModLoader via Multiplayer → Join via IP using your Tailscale or Radmin IP and port (enabled mods sync automatically)."
+              : terraria
+                ? "Friends join in Terraria via Multiplayer → Join via IP using your Tailscale or Radmin IP and port."
+                : "Friends join in Minecraft via Multiplayer → Direct Connection using your Tailscale or Radmin IP:Port."
           }</p>
         </section>
 
@@ -2765,10 +3307,17 @@
     `;
 
     if (terraria) {
-      await mountTerrariaBinarySetup(document.getElementById("ter-srv-installer"), slug, srv, async () => {
-        notify("TerrariaServer.exe installed.", "ok");
-        await renderPerServerManager(container, slug);
-      });
+      if (tml) {
+        await mountTModLoaderBinarySetup(document.getElementById("tml-srv-installer"), slug, srv, async () => {
+          notify("tModLoader runtime configured.", "ok");
+          await renderPerServerManager(container, slug);
+        });
+      } else {
+        await mountTerrariaBinarySetup(document.getElementById("ter-srv-installer"), slug, srv, async () => {
+          notify("TerrariaServer.exe installed.", "ok");
+          await renderPerServerManager(container, slug);
+        });
+      }
 
       const doImportWorld = async (sourcePath) => {
         const statusEl = document.getElementById("ter-world-status");
@@ -2796,13 +3345,16 @@
         if (!wBox) return;
         const linkedLower = String(srv.linked_world_path || "").trim().toLowerCase();
         try {
-          const worldsRes = await api("GET", "/api/engine/terraria/worlds");
+          const worldsEndpoint = tml ? "/api/engine/tmodloader/worlds" : "/api/engine/terraria/worlds";
+          const worldsRes = await api("GET", worldsEndpoint);
           wBox.textContent = "";
           const worlds = Array.isArray(worldsRes.worlds) ? worldsRes.worlds : [];
           if (!worlds.length) {
             const empty = document.createElement("span");
             empty.className = "sh-caption";
-            empty.textContent = "No .wld files auto-detected in Documents\\My Games\\Terraria\\Worlds; paste a .wld path below.";
+            empty.textContent = tml
+              ? "No .wld files auto-detected in Documents\\My Games\\Terraria\\tModLoader\\Worlds; paste a .wld path below."
+              : "No .wld files auto-detected in Documents\\My Games\\Terraria\\Worlds; paste a .wld path below.";
             wBox.appendChild(empty);
           } else {
             for (const w of worlds) {
@@ -2991,6 +3543,7 @@
       mountWebPanel,
       mountServerProperties,
       mountTerrariaProperties,
+      mountTModLoaderModsTab,
       mountWhitelistConsole,
       mountVersionDownloader,
       mountServersHub,

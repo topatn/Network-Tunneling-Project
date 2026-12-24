@@ -52,6 +52,13 @@ assert.ok(panelExtJs.includes("/expose"), "panel-ext.js must wire per-server ove
 assert.ok(panelExtJs.includes("upnp=0"), "panel-ext.js must disclose locked Terraria upnp=0 policy");
 assert.ok(panelExtJs.includes("mountTerrariaProperties"), "panel-ext.js must expose Terraria serverconfig.txt editor");
 assert.ok(panelExtJs.includes("/api/engine/terraria/worlds"), "panel-ext.js must auto-detect local Terraria .wld worlds");
+assert.ok(panelExtJs.includes("/api/engine/tmodloader/sources"), "panel-ext.js must query tModLoader runtime & mod sources");
+assert.ok(panelExtJs.includes("/api/engine/tmodloader/worlds"), "panel-ext.js must auto-detect local tModLoader .wld worlds");
+assert.ok(panelExtJs.includes("/tmodloader/install"), "panel-ext.js must wire tModLoader hybrid runtime setup");
+assert.ok(panelExtJs.includes("/tmodloader/mods/import-pack"), "panel-ext.js must wire 1-click ModPack import");
+assert.ok(panelExtJs.includes("/tmodloader/mods/toggle"), "panel-ext.js must wire enabled.json mod toggling");
+assert.ok(panelExtJs.includes("mountTModLoaderModsTab"), "panel-ext.js must expose mountTModLoaderModsTab");
+assert.ok(panelExtJs.includes("modpath"), "panel-ext.js must disclose locked tModLoader modpath policy");
 assert.ok(panelExtJs.includes("/terraria/world/import"), "panel-ext.js must wire Terraria world import");
 assert.ok(panelExtJs.includes("/terraria/world/sync"), "panel-ext.js must wire two-way Terraria world sync");
 assert.ok(panelExtJs.includes("/backups/policy"), "panel-ext.js must wire automatic daily backup policy");

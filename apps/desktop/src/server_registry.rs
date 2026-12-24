@@ -15,18 +15,23 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gtt_engine::{
-    active_terraria_world_file, build_terraria_official_url, download_https_to_file,
-    find_pinned_terraria_release, import_local_terraria_binary, import_terraria_world,
-    is_allowed_mojang_url, is_valid_server_slug, normalize_terraria_config_paths,
-    parse_version_server_artifact, patch_minecraft_settings, patch_terraria_settings,
-    provisionable_default, read_minecraft_settings, read_terraria_banlist, read_terraria_settings,
-    read_whitelist, rewrite_terraria_port, sync_terraria_world, verify_and_extract_terraria_zip,
-    verify_and_install_sha1, write_baseline_terraria_config, DataPaths, HttpMethod, HttpRequest,
-    HttpTransport, ManagedServerState, ManagedServerSupervisor, MinecraftSettings,
-    ProcessHttpsTransport, ServerLaunchSpec, ServerRuntimeKind, TerrariaBanEntry,
-    TerrariaImportedWorld, TerrariaSettings, TerrariaSyncDirection, TerrariaSyncOutcome,
-    TerrariaSyncResult, WhitelistEntry, MAX_SERVER_JAR_BYTES, MAX_TERRARIA_ZIP_BYTES,
-    MAX_VERSION_JSON_BYTES, MINECRAFT_JAVA_PROFILE_ID, TERRARIA_DEFAULT_PORT, TERRARIA_PROFILE_ID,
+    active_terraria_world_file, build_terraria_official_url, build_tmodloader_github_url,
+    detect_local_tmodloader_mods, download_https_to_file, find_pinned_terraria_release,
+    import_local_terraria_binary, import_terraria_world, import_tmod_file,
+    import_tmodloader_modpack, is_allowed_mojang_url, is_valid_server_slug, list_installed_mods,
+    normalize_terraria_config_paths, parse_version_server_artifact, patch_minecraft_settings,
+    patch_terraria_settings, provisionable_default, read_minecraft_settings, read_terraria_banlist,
+    read_terraria_settings, read_whitelist, remove_installed_mod, rewrite_terraria_port,
+    set_mod_enabled, sync_terraria_world, validate_tmodloader_install_dir,
+    verify_and_extract_terraria_zip, verify_and_extract_tmodloader_zip, verify_and_install_sha1,
+    write_baseline_terraria_config, write_baseline_tmodloader_config, write_enabled_mods,
+    DataPaths, HttpMethod, HttpRequest, HttpTransport, ManagedServerState, ManagedServerSupervisor,
+    MinecraftSettings, ProcessHttpsTransport, ServerLaunchSpec, ServerRuntimeKind,
+    TModLoaderInstalledMod, TModLoaderModPackImportResult, TModLoaderServerModsStatus,
+    TerrariaBanEntry, TerrariaImportedWorld, TerrariaSettings, TerrariaSyncDirection,
+    TerrariaSyncOutcome, TerrariaSyncResult, WhitelistEntry, MAX_SERVER_JAR_BYTES,
+    MAX_TERRARIA_ZIP_BYTES, MAX_TMODLOADER_ZIP_BYTES, MAX_VERSION_JSON_BYTES,
+    MINECRAFT_JAVA_PROFILE_ID, TERRARIA_DEFAULT_PORT, TERRARIA_PROFILE_ID, TMODLOADER_PROFILE_ID,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +56,7 @@ pub struct ManagedServerRecord {
     pub slug: String,
     /// Human-readable server title (`1..=64` non-control chars).
     pub display_name: String,
-    /// Game profile identifier (`"minecraft-java"` or `"terraria"`).
+    /// Game profile identifier (`"minecraft-java"`, `"terraria"`, or `"tmodloader"`).
     #[serde(default = "default_game_profile_id")]
     pub game_profile_id: String,
     /// Loopback TCP listen port (`127.0.0.1:<local_port>`, `1024..=65535`).
@@ -60,11 +65,14 @@ pub struct ManagedServerRecord {
     pub tailscale_port: u16,
     /// Preferred Radmin VPN overlay listen port (`1024..=65535`).
     pub radmin_port: u16,
-    /// Installed server version label (e.g. `"1.21.4"` or `"1.4.6.2"`), if known.
+    /// Installed server version label (e.g. `"1.21.4"`, `"1.4.6.2"`, or `"2025.06.3.0"`), if known.
     pub mc_version: Option<String>,
-    /// Recorded binary provenance (`"mojang"`, `"steam_local"`, `"terraria_zip"`), if known.
+    /// Recorded binary provenance (`"mojang"`, `"steam_local"`, `"terraria_zip"`, `"github_zip"`), if known.
     #[serde(default)]
     pub binary_source: Option<String>,
+    /// Optional host-local read-only Steam/local tModLoader install directory (`ADR-026`, `INV-1`).
+    #[serde(default)]
+    pub tmodloader_install_dir: Option<String>,
     /// Required Java major version (`SRV-018`; unused for Terraria).
     #[serde(default = "default_java_major")]
     pub required_java_major: u16,
@@ -155,8 +163,10 @@ pub struct CreateLocalServerRequest {
     pub world_name: Option<String>,
     /// Optional initial Terraria world size (`"small"`, `"medium"`, `"large"`).
     pub world_size: Option<String>,
-    /// Optional initial Terraria world seed.
+    /// Optional initial Terraria/tModLoader world seed.
     pub seed: Option<String>,
+    /// Optional local Steam/custom tModLoader install directory to link immediately (`ADR-026`).
+    pub tmodloader_install_dir: Option<String>,
 }
 
 /// Request payload for updating non-secret server metadata.
@@ -214,8 +224,14 @@ pub struct ManagedServerSummaryDto {
     pub mc_version: Option<String>,
     /// Installed version label, if known.
     pub server_version: Option<String>,
-    /// Recorded binary provenance (`"mojang"`, `"steam_local"`, `"terraria_zip"`), if known.
+    /// Recorded binary provenance (`"mojang"`, `"steam_local"`, `"terraria_zip"`, `"github_zip"`), if known.
     pub binary_source: Option<String>,
+    /// Host-local read-only tModLoader install directory if linked in-place (`ADR-026`).
+    pub tmodloader_install_dir: Option<String>,
+    /// Number of `.tmod` files staged inside `servers/<slug>/mods/` (`tmodloader` only).
+    pub installed_mod_count: usize,
+    /// Number of mods enabled in `servers/<slug>/mods/enabled.json` (`tmodloader` only).
+    pub enabled_mod_count: usize,
     /// Required Java major version (Minecraft only).
     pub required_java_major: u16,
     /// JVM heap allocation in MiB (Minecraft only).
@@ -294,6 +310,7 @@ impl ServerRegistry {
                     radmin_port: if port < 65535 { port + 1 } else { 25566 },
                     mc_version: None,
                     binary_source: None,
+                    tmodloader_install_dir: None,
                     required_java_major: 21,
                     memory_mb: 2048,
                     created_at: now_epoch_string(),
@@ -381,11 +398,19 @@ impl ServerRegistry {
         self.records.get(slug).cloned()
     }
 
-    /// Return `true` if `slug` exists and is configured as a Vanilla Terraria server.
+    /// Return `true` if `slug` exists and belongs to the Terraria server family
+    /// (`"terraria"` or `"tmodloader"`).
     pub fn is_terraria(&self, slug: &str) -> bool {
         self.records
             .get(slug)
-            .is_some_and(|r| r.game_profile_id == TERRARIA_PROFILE_ID)
+            .is_some_and(|r| is_terraria_family_id(&r.game_profile_id))
+    }
+
+    /// Return `true` if `slug` exists and is configured as a Modded Terraria (`tModLoader`) server.
+    pub fn is_tmodloader(&self, slug: &str) -> bool {
+        self.records
+            .get(slug)
+            .is_some_and(|r| r.game_profile_id == TMODLOADER_PROFILE_ID)
     }
 
     /// Poll a registered server's supervisor and return `(state, confirmed_players)` if registered.
@@ -424,19 +449,37 @@ impl ServerRegistry {
             .cloned()
             .ok_or_else(|| format!("server '{slug}' not found"))?;
         let dir = self.server_dir(slug)?;
-        let is_terraria = rec.game_profile_id == TERRARIA_PROFILE_ID;
-        let has_binary = if is_terraria {
+        let is_terraria_fam = is_terraria_family_id(&rec.game_profile_id);
+        let is_tmod = rec.game_profile_id == TMODLOADER_PROFILE_ID;
+        let has_binary = if is_tmod {
+            dir.join("bin").join("tModLoader.dll").is_file()
+                || rec
+                    .tmodloader_install_dir
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).join("tModLoader.dll").is_file())
+        } else if rec.game_profile_id == TERRARIA_PROFILE_ID {
             dir.join("bin").join("TerrariaServer.exe").is_file()
         } else {
             dir.join("server.jar").is_file()
+        };
+        let (installed_mod_count, enabled_mod_count) = if is_tmod {
+            match list_installed_mods(&dir.join("mods")) {
+                Ok(st) => {
+                    let enabled = st.installed.iter().filter(|m| m.enabled).count();
+                    (st.installed.len(), enabled)
+                }
+                Err(_) => (0, 0),
+            }
+        } else {
+            (0, 0)
         };
         let backup_count = count_backup_dirs(&dir.join("backups"));
 
         let sup = self.ensure_supervisor(slug)?;
         let _ = sup.poll_process();
         let running = sup.has_running_process();
-        let eula_required = !is_terraria;
-        let eula_accepted = if is_terraria {
+        let eula_required = !is_terraria_fam;
+        let eula_accepted = if is_terraria_fam {
             true
         } else {
             sup.is_eula_accepted(slug).unwrap_or(false)
@@ -474,6 +517,9 @@ impl ServerRegistry {
             mc_version: version.clone(),
             server_version: version,
             binary_source: rec.binary_source,
+            tmodloader_install_dir: rec.tmodloader_install_dir,
+            installed_mod_count,
+            enabled_mod_count,
             required_java_major: rec.required_java_major,
             memory_mb: rec.memory_mb,
             confirmed_players,
@@ -542,12 +588,18 @@ impl ServerRegistry {
         }
 
         let game_profile_id = req.game_profile_id.trim().to_owned();
-        if game_profile_id != MINECRAFT_JAVA_PROFILE_ID && game_profile_id != TERRARIA_PROFILE_ID {
-            return Err("game_profile_id must be 'minecraft-java' or 'terraria'".to_owned());
+        if game_profile_id != MINECRAFT_JAVA_PROFILE_ID
+            && game_profile_id != TERRARIA_PROFILE_ID
+            && game_profile_id != TMODLOADER_PROFILE_ID
+        {
+            return Err(
+                "game_profile_id must be 'minecraft-java', 'terraria', or 'tmodloader'".to_owned(),
+            );
         }
-        let is_terraria = game_profile_id == TERRARIA_PROFILE_ID;
+        let is_terraria_fam = is_terraria_family_id(&game_profile_id);
+        let is_tmod = game_profile_id == TMODLOADER_PROFILE_ID;
 
-        let default_port = if is_terraria {
+        let default_port = if is_terraria_fam {
             TERRARIA_DEFAULT_PORT
         } else {
             25565
@@ -582,12 +634,37 @@ impl ServerRegistry {
             .unwrap_or_else(default_memory_mb)
             .clamp(MIN_SERVER_MEMORY_MB, MAX_SERVER_MEMORY_MB);
 
+        let mut initial_tml_dir: Option<String> = None;
+        let mut initial_binary_source: Option<String> = None;
+        let mut initial_version: Option<String> = None;
+        if is_tmod {
+            if let Some(raw_dir) = req
+                .tmodloader_install_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let validated = validate_tmodloader_install_dir(Path::new(raw_dir))
+                    .map_err(|e| e.to_string())?;
+                initial_tml_dir = Some(gtt_engine::format_terraria_config_path(
+                    &validated.install_dir,
+                ));
+                initial_binary_source = Some("steam_local".to_owned());
+                initial_version = Some("local".to_owned());
+            }
+        }
+
         let dir = self.server_dir(&slug)?;
         fs::create_dir_all(dir.join("backups")).map_err(|e| e.to_string())?;
 
-        if is_terraria {
+        if is_terraria_fam {
             fs::create_dir_all(dir.join("worlds")).map_err(|e| e.to_string())?;
             fs::create_dir_all(dir.join("bin")).map_err(|e| e.to_string())?;
+            if is_tmod {
+                fs::create_dir_all(dir.join("mods")).map_err(|e| e.to_string())?;
+                fs::create_dir_all(dir.join("tml-data")).map_err(|e| e.to_string())?;
+                let _ = write_enabled_mods(&dir.join("mods"), &[]);
+            }
             let mut initial = terraria_preset_settings(req.preset.as_deref());
             initial.motd = sanitize_terraria_motd(&display_name);
             if let Some(wn) = req
@@ -626,8 +703,13 @@ impl ServerRegistry {
             if let Some(seed) = req.seed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 initial.seed = seed.chars().filter(|c| !c.is_control()).take(128).collect();
             }
-            let _ = write_baseline_terraria_config(&dir, local_port, &initial)
-                .map_err(|e| e.to_string())?;
+            if is_tmod {
+                let _ = write_baseline_tmodloader_config(&dir, local_port, &initial)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let _ = write_baseline_terraria_config(&dir, local_port, &initial)
+                    .map_err(|e| e.to_string())?;
+            }
         } else {
             fs::create_dir_all(dir.join("world")).map_err(|e| e.to_string())?;
 
@@ -678,9 +760,10 @@ impl ServerRegistry {
             local_port,
             tailscale_port,
             radmin_port,
-            mc_version: None,
-            binary_source: None,
-            required_java_major: if is_terraria { 0 } else { 21 },
+            mc_version: initial_version,
+            binary_source: initial_binary_source,
+            tmodloader_install_dir: initial_tml_dir,
+            required_java_major: if is_terraria_fam { 0 } else { 21 },
             memory_mb,
             created_at: now_epoch_string(),
             linked_world_path: None,
@@ -782,7 +865,7 @@ impl ServerRegistry {
         }
         if let Some(port) = req.local_port {
             rec.local_port = port;
-            if rec.game_profile_id == TERRARIA_PROFILE_ID {
+            if is_terraria_family_id(&rec.game_profile_id) {
                 rewrite_terraria_port(&dir.join("serverconfig.txt"), port)
                     .map_err(|e| e.to_string())?;
             } else {
@@ -983,6 +1066,205 @@ impl ServerRegistry {
         Ok((version_label, installed.sha256, installed.files_installed))
     }
 
+    /// Link a host-local Steam/custom tModLoader installation read-only in-place (`ADR-026`,
+    /// `SRV-010`). Zero binary duplication; all runtime writes stay confined inside `servers/<slug>/`.
+    pub fn link_local_tmodloader(
+        &mut self,
+        slug: &str,
+        install_dir: &str,
+    ) -> Result<(String, String, u16), String> {
+        let rec = self
+            .records
+            .get(slug)
+            .cloned()
+            .ok_or_else(|| format!("server '{slug}' not found"))?;
+        if rec.game_profile_id != TMODLOADER_PROFILE_ID {
+            return Err(
+                "tModLoader runtime linking is only valid for tModLoader servers".to_owned(),
+            );
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before changing its tModLoader runtime".to_owned());
+            }
+        }
+        let validated = validate_tmodloader_install_dir(Path::new(install_dir.trim()))
+            .map_err(|e| e.to_string())?;
+        let clean_dir = gtt_engine::format_terraria_config_path(&validated.install_dir);
+        let clean_dotnet = gtt_engine::format_terraria_config_path(&validated.dotnet_path);
+
+        let dir = self.server_dir(slug)?;
+        let extracted_dll = dir.join("bin").join("tModLoader.dll");
+        if extracted_dll.is_file() {
+            let _ = fs::remove_file(&extracted_dll);
+        }
+
+        if let Some(r) = self.records.get_mut(slug) {
+            r.tmodloader_install_dir = Some(clean_dir.clone());
+            r.binary_source = Some("steam_local".to_owned());
+            r.mc_version = Some("local".to_owned());
+        }
+        self.save()?;
+        Ok((clean_dir, clean_dotnet, validated.dotnet_major))
+    }
+
+    /// Download and SHA-256 verify an official tModLoader GitHub Release `tModLoader.zip` into
+    /// `servers/<slug>/bin/` (`ADR-026`, `SRV-002`).
+    pub fn download_tmodloader_zip(
+        &mut self,
+        slug: &str,
+        release_tag: &str,
+        expected_sha256: &str,
+    ) -> Result<(String, String, usize), String> {
+        let rec = self
+            .records
+            .get(slug)
+            .cloned()
+            .ok_or_else(|| format!("server '{slug}' not found"))?;
+        if rec.game_profile_id != TMODLOADER_PROFILE_ID {
+            return Err(
+                "tModLoader GitHub ZIP download is only valid for tModLoader servers".to_owned(),
+            );
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before replacing its tModLoader runtime".to_owned());
+            }
+        }
+        let sha = expected_sha256.trim();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(
+                "expected_sha256 (64 hex chars) is required to verify official tModLoader.zip (SRV-002)"
+                    .to_owned(),
+            );
+        }
+        let url = build_tmodloader_github_url(release_tag).map_err(|e| e.to_string())?;
+        let srv_dir = self.server_dir(slug)?;
+        fs::create_dir_all(&srv_dir).map_err(|e| e.to_string())?;
+        let part_path = srv_dir.join("tmodloader.zip.part");
+
+        download_https_to_file(
+            &url,
+            &part_path,
+            MAX_TMODLOADER_ZIP_BYTES,
+            Duration::from_secs(300),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let extracted = verify_and_extract_tmodloader_zip(&part_path, &srv_dir.join("bin"), sha)
+            .map_err(|e| e.to_string())?;
+
+        let clean_tag = release_tag
+            .trim()
+            .trim_start_matches('v')
+            .trim_start_matches('V')
+            .to_owned();
+        if let Some(r) = self.records.get_mut(slug) {
+            r.tmodloader_install_dir = None;
+            r.mc_version = Some(clean_tag.clone());
+            r.binary_source = Some("github_zip".to_owned());
+        }
+        self.save()?;
+        Ok((clean_tag, extracted.sha256, extracted.files_installed))
+    }
+
+    /// List installed `.tmod` files and `enabled.json` status for a tModLoader server.
+    pub fn get_tmodloader_mods(&self, slug: &str) -> Result<TModLoaderServerModsStatus, String> {
+        if !self.is_tmodloader(slug) {
+            return Err("mod management is only valid for tModLoader servers".to_owned());
+        }
+        let dir = self.server_dir(slug)?;
+        list_installed_mods(&dir.join("mods")).map_err(|e| e.to_string())
+    }
+
+    /// Import a single `.tmod` file into `servers/<slug>/mods/` and optionally enable it.
+    pub fn import_tmodloader_mod(
+        &mut self,
+        slug: &str,
+        source_tmod_path: &str,
+        enable: bool,
+    ) -> Result<TModLoaderInstalledMod, String> {
+        if !self.is_tmodloader(slug) {
+            return Err("mod import is only valid for tModLoader servers".to_owned());
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before importing or modifying mods".to_owned());
+            }
+        }
+        let dir = self.server_dir(slug)?;
+        import_tmod_file(
+            Path::new(source_tmod_path.trim()),
+            &dir.join("mods"),
+            enable,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Import a local tModLoader ModPack into `servers/<slug>/mods/`, resolving local & Steam
+    /// Workshop (`1281930`) `.tmod` files automatically.
+    pub fn import_tmodloader_modpack(
+        &mut self,
+        slug: &str,
+        pack_dir: &str,
+    ) -> Result<TModLoaderModPackImportResult, String> {
+        if !self.is_tmodloader(slug) {
+            return Err("ModPack import is only valid for tModLoader servers".to_owned());
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before importing a ModPack".to_owned());
+            }
+        }
+        let dir = self.server_dir(slug)?;
+        let available = detect_local_tmodloader_mods();
+        import_tmodloader_modpack(Path::new(pack_dir.trim()), &dir, &available)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Enable or disable a mod in `servers/<slug>/mods/enabled.json`.
+    pub fn toggle_tmodloader_mod(
+        &mut self,
+        slug: &str,
+        mod_name: &str,
+        enabled: bool,
+    ) -> Result<TModLoaderServerModsStatus, String> {
+        if !self.is_tmodloader(slug) {
+            return Err("mod toggling is only valid for tModLoader servers".to_owned());
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before toggling mods".to_owned());
+            }
+        }
+        let dir = self.server_dir(slug)?;
+        set_mod_enabled(&dir.join("mods"), mod_name, enabled).map_err(|e| e.to_string())
+    }
+
+    /// Remove a `.tmod` file from `servers/<slug>/mods/` and `enabled.json`.
+    pub fn remove_tmodloader_mod(
+        &mut self,
+        slug: &str,
+        mod_name: &str,
+    ) -> Result<TModLoaderServerModsStatus, String> {
+        if !self.is_tmodloader(slug) {
+            return Err("mod removal is only valid for tModLoader servers".to_owned());
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before removing mods".to_owned());
+            }
+        }
+        let dir = self.server_dir(slug)?;
+        remove_installed_mod(&dir.join("mods"), mod_name).map_err(|e| e.to_string())
+    }
+
     /// Start one specific managed server process without stopping other servers.
     pub fn start_server(&mut self, slug: &str) -> Result<ManagedServerSummaryDto, String> {
         self.start_server_with_password(slug, None)
@@ -1001,6 +1283,78 @@ impl ServerRegistry {
             .cloned()
             .ok_or_else(|| format!("server '{slug}' not found"))?;
         let dir = self.server_dir(slug)?;
+
+        if rec.game_profile_id == TMODLOADER_PROFILE_ID {
+            let bin_dir = dir.join("bin");
+            let runtime_dir = if bin_dir.join("tModLoader.dll").is_file() {
+                bin_dir
+            } else if let Some(ref linked) = rec.tmodloader_install_dir {
+                PathBuf::from(linked)
+            } else {
+                return Err(
+                    "tModLoader runtime is not configured yet; link your local Steam tModLoader install or download an official GitHub ZIP first"
+                        .to_owned(),
+                );
+            };
+            let validated =
+                validate_tmodloader_install_dir(&runtime_dir).map_err(|e| e.to_string())?;
+            let mods_dir = dir.join("mods");
+            let tml_data_dir = dir.join("tml-data");
+            fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&tml_data_dir).map_err(|e| e.to_string())?;
+            let cfg_path = dir.join("serverconfig.txt");
+            if !cfg_path.is_file() {
+                let _ = write_baseline_tmodloader_config(
+                    &dir,
+                    rec.local_port,
+                    &TerrariaSettings::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                let _ = normalize_terraria_config_paths(&cfg_path);
+            }
+            if rec.linked_world_sync {
+                if let Some(ref linked) = rec.linked_world_path {
+                    if let Ok(confined) = active_terraria_world_file(&dir) {
+                        if verify_linked_confined_world(&rec, &confined).is_ok() {
+                            if let Ok(sync_res) = sync_terraria_world(
+                                &confined,
+                                Path::new(linked),
+                                TerrariaSyncDirection::PullIfNewer,
+                            ) {
+                                if matches!(
+                                    sync_res.outcome,
+                                    TerrariaSyncOutcome::PulledFromSource
+                                        | TerrariaSyncOutcome::PushedToSource
+                                ) {
+                                    if let Some(r) = self.records.get_mut(slug) {
+                                        r.last_world_sync_at =
+                                            Some(sync_res.synced_epoch_secs.to_string());
+                                    }
+                                    let _ = self.save();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let launch = ServerLaunchSpec::tmodloader(
+                validated.dotnet_path,
+                validated.dll_path,
+                &cfg_path,
+                &tml_data_dir,
+                &mods_dir,
+                rec.local_port,
+            );
+            let post_ready_cmd = terraria_password
+                .map(|pw| pw.trim().to_owned())
+                .filter(|pw| !pw.is_empty() && !pw.chars().any(char::is_control))
+                .map(|pw| format!("password {pw}"));
+            let sup = self.ensure_supervisor(slug)?;
+            sup.start_server_with_post_ready_command(slug, launch, post_ready_cmd)
+                .map_err(|e| e.to_string())?;
+            return self.build_summary(slug);
+        }
 
         if rec.game_profile_id == TERRARIA_PROFILE_ID {
             let exe = dir.join("bin").join("TerrariaServer.exe");
@@ -1089,7 +1443,7 @@ impl ServerRegistry {
         sup.stop_server(Duration::from_secs(10))
             .map_err(|e| e.to_string())?;
         if let Some(rec) = self.records.get(slug).cloned() {
-            if rec.game_profile_id == TERRARIA_PROFILE_ID && rec.linked_world_sync {
+            if is_terraria_family_id(&rec.game_profile_id) && rec.linked_world_sync {
                 if let Some(ref linked) = rec.linked_world_path {
                     if let Ok(dir) = self.server_dir(slug) {
                         if let Ok(confined) = active_terraria_world_file(&dir) {
@@ -1134,8 +1488,10 @@ impl ServerRegistry {
             .get(slug)
             .cloned()
             .ok_or_else(|| format!("server '{slug}' not found"))?;
-        if rec.game_profile_id != TERRARIA_PROFILE_ID {
-            return Err("world .wld import is only valid for Terraria servers".to_owned());
+        if !is_terraria_family_id(&rec.game_profile_id) {
+            return Err(
+                "world .wld import is only valid for Terraria and tModLoader servers".to_owned(),
+            );
         }
         if let Some(sup) = self.supervisors.get_mut(slug) {
             let _ = sup.poll_process();
@@ -1180,8 +1536,10 @@ impl ServerRegistry {
             .get(slug)
             .cloned()
             .ok_or_else(|| format!("server '{slug}' not found"))?;
-        if rec.game_profile_id != TERRARIA_PROFILE_ID {
-            return Err("linked world sync is only valid for Terraria servers".to_owned());
+        if !is_terraria_family_id(&rec.game_profile_id) {
+            return Err(
+                "linked world sync is only valid for Terraria and tModLoader servers".to_owned(),
+            );
         }
         let linked = rec
             .linked_world_path
@@ -1309,7 +1667,7 @@ impl ServerRegistry {
         }
 
         let dir = self.server_dir(slug)?;
-        let is_terraria = rec.game_profile_id == TERRARIA_PROFILE_ID;
+        let is_terraria = is_terraria_family_id(&rec.game_profile_id);
         let world_subdir = if is_terraria { "worlds" } else { "world" };
         if !dir_has_world_files(&dir.join(world_subdir), is_terraria) {
             return Ok(None);
@@ -1552,7 +1910,7 @@ impl ServerRegistry {
             .restore_world_subdir(slug, backup_id, subdir)
             .map_err(|e| e.to_string())?;
         if let Some(rec) = self.records.get(slug).cloned() {
-            if rec.game_profile_id == TERRARIA_PROFILE_ID && rec.linked_world_sync {
+            if is_terraria_family_id(&rec.game_profile_id) && rec.linked_world_sync {
                 if let Some(ref linked) = rec.linked_world_path {
                     if let Ok(dir) = self.server_dir(slug) {
                         if let Ok(confined) = active_terraria_world_file(&dir) {
@@ -1721,8 +2079,14 @@ fn slugify_name(name: &str) -> String {
     }
 }
 
+fn is_terraria_family_id(profile_id: &str) -> bool {
+    profile_id == TERRARIA_PROFILE_ID || profile_id == TMODLOADER_PROFILE_ID
+}
+
 fn runtime_kind_for_profile(profile_id: &str) -> ServerRuntimeKind {
-    if profile_id == TERRARIA_PROFILE_ID {
+    if profile_id == TMODLOADER_PROFILE_ID {
+        ServerRuntimeKind::TModLoader
+    } else if profile_id == TERRARIA_PROFILE_ID {
         ServerRuntimeKind::Terraria
     } else {
         ServerRuntimeKind::MinecraftJava

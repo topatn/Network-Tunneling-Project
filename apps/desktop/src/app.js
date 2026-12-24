@@ -84,6 +84,29 @@ const SHIPPED_PROFILES = [
     ],
   },
   {
+    id: "tmodloader",
+    name: "Terraria (tModLoader)",
+    supportLevel: "experimental",
+    tagline: "Modded Terraria dedicated server over TCP 7777",
+    engineFamily: "tModLoader .NET 8 TCP",
+    mappings: [
+      {
+        key: "game",
+        protocol: "tcp",
+        defaultPort: 7777,
+        optional: false,
+        description: "Primary tModLoader multiplayer port",
+      },
+      {
+        key: "game-udp",
+        protocol: "udp",
+        defaultPort: 7777,
+        optional: true,
+        riskWarning: "Optional UDP auxiliary connection port.",
+      },
+    ],
+  },
+  {
     id: "l4d2",
     name: "Left 4 Dead 2",
     supportLevel: "experimental",
@@ -380,6 +403,7 @@ const GAME_JOIN_INSTRUCTIONS = {
   "minecraft-java": "Open Minecraft: Java Edition -> Multiplayer -> Direct Connection and paste the public address.",
   "minecraft-bedrock": "Open Minecraft: Bedrock Edition (Windows PC) -> Play -> Servers -> Add Server with the host and port.",
   terraria: "Open Terraria -> Multiplayer -> Join via IP and enter the public host and port.",
+  tmodloader: "Open tModLoader -> Multiplayer -> Join via IP and enter the public host and port (required mods sync automatically).",
   l4d2: "Open Left 4 Dead 2 developer console (~) and run: connect <host:port>",
   l4d1: "Open Left 4 Dead developer console (~) and run: connect <host:port>",
 };

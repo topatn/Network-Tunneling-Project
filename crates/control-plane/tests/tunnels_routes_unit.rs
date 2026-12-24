@@ -135,7 +135,14 @@ fn idempotency_key_validation_and_request_hashing_match_contracts_section_8() ->
 fn profile_spec_conversion_bridges_shipped_profiles_into_control_plane() -> TestResult {
     let profiles_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles");
     let registry = Registry::load_dir(&profiles_dir)?;
-    assert_eq!(registry.len(), 5);
+    assert_eq!(registry.len(), 6);
+
+    let tml = registry
+        .get("tmodloader")
+        .ok_or("missing tmodloader profile")?;
+    let tml_spec = ProfileSpec::from_loaded(tml);
+    assert!(tml_spec.matches("tmodloader", 1));
+    assert!(tml_spec.mapping("game").is_some());
 
     let mc = registry
         .get("minecraft-java")

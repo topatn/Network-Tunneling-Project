@@ -142,7 +142,12 @@
     }
 
     const needsApproval = !isHost && server.approval_mode === "host_approval_required";
-    const gameName = server.game_profile_id === "terraria" ? "Terraria" : "Minecraft";
+    const gameName =
+      server.game_profile_id === "tmodloader"
+        ? "tModLoader"
+        : server.game_profile_id === "terraria"
+          ? "Terraria"
+          : "Minecraft";
     return {
       kind: "start",
       label: needsApproval ? "Request Start" : "Start Server",
@@ -160,12 +165,17 @@
   function describeConnectSteps(server) {
     const connect = (server && server.connect) || {};
     const mode = connect.transport_mode || "none";
-    const isTerraria = Boolean(server && server.game_profile_id === "terraria");
+    const isTModLoader = Boolean(server && server.game_profile_id === "tmodloader");
+    const isTerraria = Boolean(
+      server && (server.game_profile_id === "terraria" || server.game_profile_id === "tmodloader")
+    );
     const port = connect.overlay_port || (isTerraria ? 7777 : 25565);
     const magicDnsAddress = connect.overlay_dns_name ? `${connect.overlay_dns_name}:${port}` : null;
-    const gameStep = isTerraria
-      ? "In Terraria, open Multiplayer, then Join via IP, enter the Server IP and Port below, and enter the host's server password if one is set."
-      : "In Minecraft: Java Edition, open Multiplayer, then Direct Connection, and paste the server address below.";
+    const gameStep = isTModLoader
+      ? "In tModLoader, open Multiplayer, then Join via IP, enter the Server IP and Port below, and enter the host's server password if one is set (required mods sync automatically)."
+      : isTerraria
+        ? "In Terraria, open Multiplayer, then Join via IP, enter the Server IP and Port below, and enter the host's server password if one is set."
+        : "In Minecraft: Java Edition, open Multiplayer, then Direct Connection, and paste the server address below.";
     const terrariaPasswordNotice = isTerraria ? TERRARIA_PASSWORD_NOTICE : null;
 
     if (mode === "tailscale") {
@@ -860,6 +870,7 @@
     for (const [val, text] of [
       ["minecraft-java", "Minecraft: Java Edition"],
       ["terraria", "Terraria (Vanilla)"],
+      ["tmodloader", "Terraria (tModLoader / Modded)"],
     ]) {
       const opt = el("option", null, text);
       opt.value = val;
@@ -906,11 +917,20 @@
     idleIn.value = "15";
 
     gameSel.addEventListener("change", () => {
-      const isTer = gameSel.value === "terraria";
-      if (slugIn.value === "minecraft-java" || slugIn.value === "terraria") {
-        slugIn.value = isTer ? "terraria" : "minecraft-java";
+      const isTml = gameSel.value === "tmodloader";
+      const isTer = gameSel.value === "terraria" || isTml;
+      if (
+        slugIn.value === "minecraft-java" ||
+        slugIn.value === "terraria" ||
+        slugIn.value === "tmodloader"
+      ) {
+        slugIn.value = isTml ? "tmodloader" : isTer ? "terraria" : "minecraft-java";
       }
-      nameIn.placeholder = isTer ? "e.g. Boss Rush Co-op" : "e.g. Friday Survival SMP";
+      nameIn.placeholder = isTml
+        ? "e.g. Calamity Co-op"
+        : isTer
+          ? "e.g. Boss Rush Co-op"
+          : "e.g. Friday Survival SMP";
       maxIn.max = isTer ? "255" : "100";
       if (maxIn.value === "20" || maxIn.value === "8") {
         maxIn.value = isTer ? "8" : "20";
@@ -959,7 +979,10 @@
           game_profile_id: gameSel.value,
           transport_mode: transportSel.value,
           approval_mode: approvalSel.value,
-          max_players: Number(maxIn.value || (gameSel.value === "terraria" ? 8 : 20)),
+          max_players: Number(
+            maxIn.value ||
+              (gameSel.value === "terraria" || gameSel.value === "tmodloader" ? 8 : 20)
+          ),
           idle_shutdown_minutes: Number(idleIn.value || 15),
         };
         if (radminIn.value.trim()) {
@@ -1088,7 +1111,10 @@
             srv.host_online &&
             (!state.operatorState || !state.operatorState.settingsLoaded)
           ) {
-            const cfgName = srv.game_profile_id === "terraria" ? "serverconfig.txt" : "server.properties";
+            const cfgName =
+              srv.game_profile_id === "terraria" || srv.game_profile_id === "tmodloader"
+                ? "serverconfig.txt"
+                : "server.properties";
             runOperatorCommand(srv.id, "fetch_settings", undefined, `Load current ${cfgName}`);
           }
         });
@@ -1249,7 +1275,8 @@
 
   function renderServerOperatorTab(mount, srv) {
     const online = Boolean(srv.host_online);
-    const isTerraria = srv.game_profile_id === "terraria";
+    const isTerraria =
+      srv.game_profile_id === "terraria" || srv.game_profile_id === "tmodloader";
 
     if (state.operatorState && state.operatorState.message) {
       mount.appendChild(

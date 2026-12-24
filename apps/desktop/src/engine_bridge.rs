@@ -430,6 +430,7 @@ impl From<&EngineEvent> for EngineEventDto {
 const BUNDLED_MINECRAFT_JAVA: &str = include_str!("../../../profiles/minecraft-java.json");
 const BUNDLED_MINECRAFT_BEDROCK: &str = include_str!("../../../profiles/minecraft-bedrock.json");
 const BUNDLED_TERRARIA: &str = include_str!("../../../profiles/terraria.json");
+const BUNDLED_TMODLOADER: &str = include_str!("../../../profiles/tmodloader.json");
 const BUNDLED_L4D2: &str = include_str!("../../../profiles/l4d2.json");
 const BUNDLED_L4D1: &str = include_str!("../../../profiles/l4d1.json");
 
@@ -572,6 +573,7 @@ impl EngineBridge {
                     "minecraft-java" => Some(BUNDLED_MINECRAFT_JAVA),
                     "minecraft-bedrock" => Some(BUNDLED_MINECRAFT_BEDROCK),
                     "terraria" => Some(BUNDLED_TERRARIA),
+                    "tmodloader" => Some(BUNDLED_TMODLOADER),
                     "l4d2" => Some(BUNDLED_L4D2),
                     "l4d1" => Some(BUNDLED_L4D1),
                     _ => None,
@@ -1381,6 +1383,8 @@ impl EngineBridge {
             ("POST", "/api/engine/server/download") => self.http_mojang_download(body_bytes),
             ("GET", "/api/engine/terraria/sources") => self.http_terraria_sources(),
             ("GET", "/api/engine/terraria/worlds") => self.http_terraria_worlds(),
+            ("GET", "/api/engine/tmodloader/sources") => self.http_tmodloader_sources(),
+            ("GET", "/api/engine/tmodloader/worlds") => self.http_tmodloader_worlds(),
             ("GET", "/api/engine/agent/status") => self.http_agent_status(),
             ("POST", "/api/engine/agent/pair") => self.http_agent_pair(body_bytes),
             ("POST", "/api/engine/agent/unpair") => self.http_agent_unpair(),
@@ -1446,14 +1450,14 @@ impl EngineBridge {
         Ok(())
     }
 
-    /// Return `true` if `slug` corresponds to a Vanilla Terraria managed server (`ADR-025`).
+    /// Return `true` if `slug` corresponds to a Terraria or tModLoader managed server (`ADR-025`, `ADR-026`).
     pub fn is_terraria_server(&self, slug: &str) -> bool {
         if let Ok(reg) = self.server_registry.lock() {
             if reg.record(slug).is_some() {
                 return reg.is_terraria(slug);
             }
         }
-        slug == gtt_engine::TERRARIA_PROFILE_ID
+        slug == gtt_engine::TERRARIA_PROFILE_ID || slug == gtt_engine::TMODLOADER_PROFILE_ID
     }
 
     /// Poll managed server & overlay counters for the background idle-shutdown worker.
@@ -2941,6 +2945,34 @@ impl EngineBridge {
         }))
     }
 
+    fn http_tmodloader_sources(&self) -> (u16, &'static str, Vec<u8>) {
+        let local_installs = gtt_engine::detect_local_tmodloader_installs();
+        let system_dotnet = gtt_engine::detect_system_dotnet().map(|(path, major)| {
+            serde_json::json!({
+                "path": gtt_engine::format_terraria_config_path(&path),
+                "major": major,
+            })
+        });
+        let modpacks = gtt_engine::detect_local_tmodloader_modpacks();
+        let available_mods = gtt_engine::detect_local_tmodloader_mods();
+        Self::json_ok(serde_json::json!({
+            "ok": true,
+            "required_dotnet_major": gtt_engine::TMODLOADER_REQUIRED_DOTNET_MAJOR,
+            "local_installs": local_installs,
+            "system_dotnet": system_dotnet,
+            "modpacks": modpacks,
+            "available_mods": available_mods,
+        }))
+    }
+
+    fn http_tmodloader_worlds(&self) -> (u16, &'static str, Vec<u8>) {
+        let worlds = gtt_engine::detect_local_tmodloader_worlds();
+        Self::json_ok(serde_json::json!({
+            "ok": true,
+            "worlds": worlds,
+        }))
+    }
+
     fn enrich_server_json(&self, val: &mut serde_json::Value) {
         let slug = val.get("slug").and_then(|v| v.as_str()).map(str::to_owned);
         if let (Some(slug), Some(obj)) = (slug, val.as_object_mut()) {
@@ -3331,6 +3363,60 @@ impl EngineBridge {
                         Err(e) => Self::json_err(400, &e),
                     }
                 }
+                ("POST", Some("tmodloader"), Some("mods"), Some("import-pack")) => {
+                    #[derive(Deserialize)]
+                    struct Req {
+                        pack_path: String,
+                    }
+                    let Ok(req) = serde_json::from_slice::<Req>(body) else {
+                        return Self::json_err(400, "pack_path (ModPack directory) required");
+                    };
+                    match reg.import_tmodloader_modpack(slug, &req.pack_path) {
+                        Ok(result) => Self::json_ok(serde_json::json!({
+                            "ok": true,
+                            "result": result,
+                        })),
+                        Err(e) => Self::json_err(400, &e),
+                    }
+                }
+                ("POST", Some("tmodloader"), Some("mods"), Some("import")) => {
+                    #[derive(Deserialize)]
+                    struct Req {
+                        source_path: String,
+                        #[serde(default = "default_enable_true")]
+                        enable: bool,
+                    }
+                    const fn default_enable_true() -> bool {
+                        true
+                    }
+                    let Ok(req) = serde_json::from_slice::<Req>(body) else {
+                        return Self::json_err(400, "source_path (.tmod file path) required");
+                    };
+                    match reg.import_tmodloader_mod(slug, &req.source_path, req.enable) {
+                        Ok(installed) => Self::json_ok(serde_json::json!({
+                            "ok": true,
+                            "mod": installed,
+                        })),
+                        Err(e) => Self::json_err(400, &e),
+                    }
+                }
+                ("POST", Some("tmodloader"), Some("mods"), Some("toggle")) => {
+                    #[derive(Deserialize)]
+                    struct Req {
+                        mod_name: String,
+                        enabled: bool,
+                    }
+                    let Ok(req) = serde_json::from_slice::<Req>(body) else {
+                        return Self::json_err(400, "mod_name and enabled boolean required");
+                    };
+                    match reg.toggle_tmodloader_mod(slug, &req.mod_name, req.enabled) {
+                        Ok(status) => Self::json_ok(serde_json::json!({
+                            "ok": true,
+                            "mods": status,
+                        })),
+                        Err(e) => Self::json_err(400, &e),
+                    }
+                }
                 _ => Self::json_err(404, "not_found"),
             };
         }
@@ -3446,17 +3532,124 @@ impl EngineBridge {
                     _ => Self::json_err(400, "mode must be 'local' or 'official_zip'"),
                 }
             }
+            ("POST", Some("tmodloader"), Some("install")) => {
+                #[derive(Deserialize)]
+                struct Req {
+                    mode: String,
+                    install_dir: Option<String>,
+                    release_tag: Option<String>,
+                    expected_sha256: Option<String>,
+                }
+                let Ok(req) = serde_json::from_slice::<Req>(body) else {
+                    return Self::json_err(
+                        400,
+                        "mode ('local_link' or 'github_zip') required for tModLoader install",
+                    );
+                };
+                match req.mode.trim().to_ascii_lowercase().as_str() {
+                    "local_link" => {
+                        let Some(dir) = req
+                            .install_dir
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return Self::json_err(
+                                400,
+                                "install_dir pointing to tModLoader folder (containing tModLoader.dll) required",
+                            );
+                        };
+                        match reg.link_local_tmodloader(slug, dir) {
+                            Ok((install_dir, dotnet_path, dotnet_major)) => {
+                                Self::json_ok(serde_json::json!({
+                                    "ok": true,
+                                    "mode": "local_link",
+                                    "install_dir": install_dir,
+                                    "dotnet_path": dotnet_path,
+                                    "dotnet_major": dotnet_major,
+                                }))
+                            }
+                            Err(e) => Self::json_err(400, &e),
+                        }
+                    }
+                    "github_zip" => {
+                        let Some(tag) = req
+                            .release_tag
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return Self::json_err(
+                                400,
+                                "release_tag (e.g. '2025.06.3.0') required",
+                            );
+                        };
+                        let Some(sha) = req
+                            .expected_sha256
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return Self::json_err(
+                                400,
+                                "expected_sha256 (64 hex chars) required for tModLoader GitHub ZIP verification (SRV-002)",
+                            );
+                        };
+                        match reg.download_tmodloader_zip(slug, tag, sha) {
+                            Ok((version_label, sha256, files_installed)) => {
+                                Self::json_ok(serde_json::json!({
+                                    "ok": true,
+                                    "mode": "github_zip",
+                                    "version_label": version_label,
+                                    "sha256": sha256,
+                                    "files_installed": files_installed,
+                                }))
+                            }
+                            Err(e) => Self::json_err(400, &e),
+                        }
+                    }
+                    _ => Self::json_err(400, "mode must be 'local_link' or 'github_zip'"),
+                }
+            }
+            ("GET", Some("tmodloader"), Some("mods")) => match reg.get_tmodloader_mods(slug) {
+                Ok(status) => Self::json_ok(serde_json::json!({
+                    "ok": true,
+                    "mods": status,
+                })),
+                Err(e) => Self::json_err(400, &e),
+            },
+            ("DELETE", Some("tmodloader"), Some("mods")) => {
+                #[derive(Deserialize)]
+                struct Req {
+                    mod_name: String,
+                }
+                let Ok(req) = serde_json::from_slice::<Req>(body) else {
+                    return Self::json_err(400, "mod_name required");
+                };
+                match reg.remove_tmodloader_mod(slug, &req.mod_name) {
+                    Ok(status) => Self::json_ok(serde_json::json!({
+                        "ok": true,
+                        "mods": status,
+                    })),
+                    Err(e) => Self::json_err(400, &e),
+                }
+            }
             ("POST", Some("stop"), None) => match reg.stop_server(slug) {
                 Ok(summary) => Self::json_ok(serde_json::json!({ "ok": true, "server": summary })),
                 Err(e) => Self::json_err(400, &e),
             },
             ("GET", Some("settings"), None) => {
                 if reg.is_terraria(slug) {
+                    let profile_id = if reg.is_tmodloader(slug) {
+                        gtt_engine::TMODLOADER_PROFILE_ID
+                    } else {
+                        gtt_engine::TERRARIA_PROFILE_ID
+                    };
                     match reg.get_terraria_settings(slug) {
                         Ok(settings) => Self::json_ok(serde_json::json!({
                             "ok": true,
                             "slug": slug,
-                            "game_profile_id": gtt_engine::TERRARIA_PROFILE_ID,
+                            "game_profile_id": profile_id,
                             "settings": settings,
                         })),
                         Err(e) => Self::json_err(400, &e),
@@ -3481,10 +3674,15 @@ impl EngineBridge {
                     );
                 };
                 if reg.is_terraria(slug) {
+                    let profile_id = if reg.is_tmodloader(slug) {
+                        gtt_engine::TMODLOADER_PROFILE_ID
+                    } else {
+                        gtt_engine::TERRARIA_PROFILE_ID
+                    };
                     match reg.patch_terraria_settings(slug, &patch) {
                         Ok(settings) => Self::json_ok(serde_json::json!({
                             "ok": true,
-                            "game_profile_id": gtt_engine::TERRARIA_PROFILE_ID,
+                            "game_profile_id": profile_id,
                             "settings": settings,
                         })),
                         Err(e) => Self::json_err(400, &e),
