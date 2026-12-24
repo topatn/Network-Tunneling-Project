@@ -128,7 +128,7 @@ Types are PostgreSQL types. "Sensitive" means access-restricted and excluded fro
 - **Lifecycle:** upserted per interval from relay reports; interval length *(proposal)* set in config. **Retention:** 90 days from `interval_start` (`PRIV-003`, `T-109`), then deleted via `purge_expired_usage_records`.
 
 ### audit_events
-- **Fields:** `id bigint identity PK`; `occurred_at`; `actor_type ('user'|'admin'|'system'|'relay')`; `actor_id uuid NULL`; `action text`; `subject_type text`; `subject_id uuid NULL`; `request_id text NULL`; `metadata jsonb`.
+- **Fields:** `id bigint identity PK`; `occurred_at`; `actor_type ('user'|'admin'|'system'|'relay'|'host_agent')`; `actor_id uuid NULL`; `action text`; `subject_type text`; `subject_id uuid NULL`; `request_id text NULL`; `metadata jsonb`.
 - **Indexes:** `occurred_at`; (`subject_type`,`subject_id`).
 - **Invariant INV-5:** `metadata` never contains tokens, payloads, or raw guest IPs; enforced by a code-level allow-list and a secret-leak test.
 - **Retention:** 90 days from `occurred_at` (`PRIV-003`, `T-109`), then deleted via `purge_expired_audit_events`. Append-only: no updates.
@@ -151,6 +151,34 @@ Types are PostgreSQL types. "Sensitive" means access-restricted and excluded fro
 - **Sensitive:** `token_hash`.
 - **Retention:** 7 days after expiry or revocation (`PRIV-003`), purged via cleanup sweep.
 
+### host_agents
+- **Fields:** `id uuid PK default gen_random_uuid()`; `owner_id uuid NOT NULL FK users(id) ON DELETE CASCADE`; `label text NOT NULL`; `agent_token_hash bytea NOT NULL UNIQUE`; `os_family text NOT NULL`; `last_heartbeat_at timestamptz NULL`; `created_at timestamptz NOT NULL default now()`; `revoked_at timestamptz NULL`.
+- **Indexes:** partial index on `owner_id` where `revoked_at IS NULL`.
+- **Sensitive:** `agent_token_hash` (SHA-256 of `gtt_ha_...` bearer token; plaintext shown once on registration, `SEC-002`, `ADR-024`).
+- **Retention:** kept until revoked or owner deleted.
+
+### shared_servers
+- **Fields:** `id uuid PK default gen_random_uuid()`; `owner_id uuid NOT NULL FK users(id) ON DELETE CASCADE`; `host_agent_id uuid NOT NULL FK host_agents(id) ON DELETE CASCADE`; `slug text NOT NULL`; `display_name text NOT NULL`; `game_profile_id text NOT NULL`; `profile_version integer NOT NULL default 1`; `server_version text NULL`; `transport_mode text NOT NULL default 'tailscale'`; `approval_mode text NOT NULL default 'host_approval_required'`; `runtime_state text NOT NULL default 'offline'`; `overlay_host text NULL`; `overlay_dns_name text NULL`; `overlay_port integer NULL`; `radmin_network_name text NULL`; `player_count integer NOT NULL default 0`; `max_players integer NOT NULL default 20`; `idle_shutdown_minutes integer NOT NULL default 15`; `status_message text NULL`; `last_status_at timestamptz NULL`; `created_at timestamptz NOT NULL default now()`; `deleted_at timestamptz NULL`.
+- **Unique:** (`owner_id`, `slug`).
+- **Invariant INV-1:** stores only validated overlay addresses (`100.64.0.0/10` or `26.0.0.0/8`), never host-local destinations, and never stores Radmin room passwords or Tailscale API tokens (`ADR-024`).
+- **Retention:** soft-deleted via `deleted_at`.
+
+### server_memberships
+- **Fields:** `id uuid PK default gen_random_uuid()`; `server_id uuid NOT NULL FK shared_servers(id) ON DELETE CASCADE`; `user_id uuid NOT NULL FK users(id) ON DELETE CASCADE`; `role text NOT NULL`; `invited_by uuid NOT NULL FK users(id) ON DELETE CASCADE`; `created_at timestamptz NOT NULL default now()`; `revoked_at timestamptz NULL`.
+- **Unique:** partial unique on (`server_id`, `user_id`) where `revoked_at IS NULL`.
+- **Retention:** kept while active; `revoked_at` marks revocation.
+
+### server_invites
+- **Fields:** `id uuid PK default gen_random_uuid()`; `server_id uuid NOT NULL FK shared_servers(id) ON DELETE CASCADE`; `created_by uuid NOT NULL FK users(id) ON DELETE CASCADE`; `token_hash bytea NOT NULL UNIQUE`; `granted_role text NOT NULL default 'starter'`; `max_claims integer NOT NULL default 10`; `claim_count integer NOT NULL default 0`; `created_at timestamptz NOT NULL default now()`; `expires_at timestamptz NOT NULL`; `revoked_at timestamptz NULL`.
+- **Sensitive:** `token_hash` (SHA-256 of `gtt_sinv_...` invite secret; plaintext shown once, `SEC-002`).
+- **Retention:** 30 days after expiry or revocation (`PRIV-003`).
+
+### server_commands
+- **Fields:** `id uuid PK default gen_random_uuid()`; `server_id uuid NOT NULL FK shared_servers(id) ON DELETE CASCADE`; `requested_by uuid NOT NULL FK users(id) ON DELETE CASCADE`; `kind text NOT NULL`; `status text NOT NULL`; `payload_json jsonb NULL`; `approved_by uuid NULL FK users(id) ON DELETE SET NULL`; `result_code text NULL`; `created_at timestamptz NOT NULL default now()`; `updated_at timestamptz NOT NULL default now()`; `expires_at timestamptz NOT NULL`.
+- **Indexes:** partial index on (`server_id`, `created_at`) where `status IN ('pending_approval', 'queued')`.
+- **Sensitive:** never stores minted Tailscale `inviteUrl` or fetched server logs. `gtt-control-plane` holds each URL, summary, and redacted log snapshot only in its in-memory store.
+- **Retention:** 7 days after completion or expiry.
+
 ## 5. Ephemeral and non-database state
 
 | State | Where | Notes |
@@ -162,6 +190,8 @@ Types are PostgreSQL types. "Sensitive" means access-restricted and excluded fro
 | Rate-limit counters | Control plane / relay memory | Shared store only if multiple instances need it |
 | Signing keys, relay credentials | Secret store | Never in the database |
 | Engine settings, local targets | Host PC | Local targets are never uploaded |
+| Tailscale API token, Radmin room password, agent bearer token | Host PC encrypted vault (`credentials.enc`) | Never persisted in PostgreSQL (`ADR-024`) |
+| Minted Tailscale node-share `inviteUrl` | Control plane memory (`EphemeralInviteStore`) | Max 256 entries, 120 second TTL, deleted after the first read, zeroed on drop |
 
 ## 6. Required invariants (summary)
 

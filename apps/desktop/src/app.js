@@ -229,9 +229,9 @@ function createInitialMappingConfigs(profile) {
   return configs;
 }
 
-// App State - defaults to "dashboard" so the landing screen is the working tool
+// App State - defaults to "my-servers" so the landing screen is the multi-server Minecraft manager
 const state = {
-  currentView: "dashboard", // "dashboard" | "choose-game" | "local-config" | "invitations" | "troubleshooter" | "onboarding" | "signin-handoff" | "account"
+  currentView: "my-servers", // "my-servers" | "managed-server" | "server-properties" | "server-console" | "local-config" | "choose-game" | "shared-hosting" | "web-panel" | "dashboard" | "invitations" | "troubleshooter" | "onboarding" | "signin-handoff" | "account"
   theme: localStorage.getItem("gtt-theme") || "system",
   isSignedIn: true,
   user: {
@@ -327,7 +327,7 @@ const state = {
   pendingManagedUpdateVersion: null,
   managedServer: {
     profileId: "minecraft-java",
-    jarPath: "C:\\Users\\chris\\Downloads\\server.jar",
+    jarPath: "",
     pollInterval: null,
     state: "Not set up", // "Not set up" | "Downloading" | "Verifying" | "Configuring" | "Starting" | "Running" | "Crashed" | "Updating" | "Failed"
     termsAccepted: false,
@@ -1437,7 +1437,7 @@ function render() {
   }
   const navDashBadge = document.getElementById("nav-badge-dashboard");
   if (navDashBadge) {
-    navDashBadge.textContent = state.tunnelState === "Connected" ? "LIVE" : "IN DEV";
+    navDashBadge.textContent = state.tunnelState === "Connected" ? "LIVE" : "Optional";
   }
   const navInvBadge = document.getElementById("nav-badge-invitations");
   if (navInvBadge) {
@@ -1454,41 +1454,87 @@ function render() {
   if (navManagedBadge) {
     navManagedBadge.textContent = state.managedServer.state === "Running" ? "RUN" : "Java";
   }
+  const freshnessEl = document.getElementById("freshness-stamp");
+  if (freshnessEl) {
+    const now = new Date();
+    const hh = String(now.getUTCHours()).padStart(2, "0");
+    const mm = String(now.getUTCMinutes()).padStart(2, "0");
+    const ss = String(now.getUTCSeconds()).padStart(2, "0");
+    freshnessEl.textContent = `Updated ${hh}:${mm}:${ss} UTC`;
+  }
 
   if (state.currentView === "onboarding") {
-    if (viewTitle) viewTitle.textContent = "Welcome & Privacy";
+    if (viewTitle) viewTitle.textContent = "Privacy & Guide";
     mainContent.innerHTML = renderOnboardingView();
     bindOnboardingEvents();
   } else if (state.currentView === "signin-handoff") {
-    if (viewTitle) viewTitle.textContent = "Browser Sign-In Handoff";
+    if (viewTitle) viewTitle.textContent = "Browser Sign-In";
     mainContent.innerHTML = renderSignInHandoffView();
     bindSignInHandoffEvents();
   } else if (state.currentView === "account") {
-    if (viewTitle) viewTitle.textContent = "Account & Session";
+    if (viewTitle) viewTitle.textContent = "Account & Privacy";
     mainContent.innerHTML = renderAccountView();
     bindAccountEvents();
   } else if (state.currentView === "choose-game") {
-    if (viewTitle) viewTitle.textContent = "Choose Game Profile";
+    if (viewTitle) viewTitle.textContent = "Choose Game";
     mainContent.innerHTML = renderChooseGameView();
     bindChooseGameEvents();
   } else if (state.currentView === "local-config") {
-    if (viewTitle) viewTitle.textContent = `Configure Server · ${state.selectedProfile.name}`;
+    if (viewTitle) viewTitle.textContent = `Game & Ports · ${state.selectedProfile.name}`;
     mainContent.innerHTML = renderLocalConfigView();
     bindLocalConfigEvents();
+  } else if (state.currentView === "my-servers") {
+    if (viewTitle) viewTitle.textContent = "My Servers";
+    if (typeof window !== "undefined" && window.GttPanelExt && window.GttPanelExt.mountServersHub) {
+      window.GttPanelExt.mountServersHub(mainContent);
+    } else {
+      mainContent.textContent = "Minecraft Servers manager unavailable.";
+    }
   } else if (state.currentView === "managed-server") {
-    if (viewTitle) viewTitle.textContent = "Managed Server Setup (S12)";
+    if (viewTitle) viewTitle.textContent = "Managed Server";
     mainContent.innerHTML = renderManagedServerView();
     bindManagedServerEvents();
+    if (typeof window !== "undefined" && window.GttPanelExt && window.GttPanelExt.mountVersionDownloader) {
+      window.GttPanelExt.mountVersionDownloader(document.getElementById("ms-version-downloader-slot"));
+    }
+  } else if (state.currentView === "server-properties") {
+    if (viewTitle) viewTitle.textContent = "Server Properties";
+    if (typeof window !== "undefined" && window.GttPanelExt && window.GttPanelExt.mountServerProperties) {
+      window.GttPanelExt.mountServerProperties(mainContent);
+    } else {
+      mainContent.textContent = "Server Properties module unavailable.";
+    }
+  } else if (state.currentView === "server-console") {
+    if (viewTitle) viewTitle.textContent = "Whitelist & Console";
+    if (typeof window !== "undefined" && window.GttPanelExt && window.GttPanelExt.mountWhitelistConsole) {
+      window.GttPanelExt.mountWhitelistConsole(mainContent);
+    } else {
+      mainContent.textContent = "Whitelist & Console module unavailable.";
+    }
+  } else if (state.currentView === "shared-hosting") {
+    if (viewTitle) viewTitle.textContent = "Overlay Network";
+    if (typeof window !== "undefined" && window.GttPanelExt && window.GttPanelExt.mountOverlayNetwork) {
+      window.GttPanelExt.mountOverlayNetwork(mainContent);
+    } else {
+      mainContent.textContent = "Overlay Network module unavailable.";
+    }
+  } else if (state.currentView === "web-panel") {
+    if (viewTitle) viewTitle.textContent = "Web Panel";
+    if (typeof window !== "undefined" && window.GttPanelExt && window.GttPanelExt.mountWebPanel) {
+      window.GttPanelExt.mountWebPanel(mainContent);
+    } else {
+      mainContent.textContent = "Web Panel module unavailable.";
+    }
   } else if (state.currentView === "invitations") {
-    if (viewTitle) viewTitle.textContent = "Invitations & Guest Sharing";
+    if (viewTitle) viewTitle.textContent = "Invitations";
     mainContent.innerHTML = renderInvitationsView();
     bindInvitationsEvents();
   } else if (state.currentView === "troubleshooter") {
-    if (viewTitle) viewTitle.textContent = "Troubleshooter & Error Catalog";
+    if (viewTitle) viewTitle.textContent = "Troubleshooter";
     mainContent.innerHTML = renderTroubleshooterView();
     bindTroubleshooterEvents();
   } else {
-    if (viewTitle) viewTitle.textContent = "Tunnel Dashboard";
+    if (viewTitle) viewTitle.textContent = "Relay Tunnel";
     mainContent.innerHTML = renderDashboardView();
     bindDashboardEvents();
   }
@@ -1508,9 +1554,16 @@ function restoreDialogFocusIfNeeded() {
 }
 
 function updateSidebarNav() {
+  const effectiveTarget =
+    state.currentView === "choose-game"
+      ? "local-config"
+      : state.currentView === "onboarding" || state.currentView === "signin-handoff"
+        ? "account"
+        : state.currentView;
+
   document.querySelectorAll(".nav-item").forEach((el) => {
     const target = el.getAttribute("data-target");
-    if (target === state.currentView) {
+    if (target === effectiveTarget) {
       el.classList.add("active");
     } else {
       el.classList.remove("active");
@@ -1854,15 +1907,16 @@ function renderAccountView() {
   return `
     <div class="sheet-header">
       <div class="sheet-header__titles">
-        <h2 class="sheet-title">Account &amp; Session</h2>
+        <h2 class="sheet-title">Account &amp; Privacy</h2>
         <p class="sheet-subtitle">
-          Host identity, authenticated session credentials, and monthly relay data quota.
+          Host identity, session credentials, and privacy disclosures.
         </p>
       </div>
       <div class="sheet-header__actions">
+        <button type="button" id="btn-open-privacy-guide" class="gtt-btn gtt-btn-secondary gtt-btn-sm">Privacy &amp; Guide</button>
         ${state.isSignedIn
-          ? `<button id="btn-sign-out" class="gtt-btn gtt-btn-destructive">Sign Out</button>`
-          : `<button id="btn-start-signin" class="gtt-btn gtt-btn-primary">Sign In with Browser</button>`}
+          ? `<button id="btn-sign-out" class="gtt-btn gtt-btn-destructive gtt-btn-sm">Sign Out</button>`
+          : `<button id="btn-start-signin" class="gtt-btn gtt-btn-primary gtt-btn-sm">Sign In with Browser</button>`}
       </div>
     </div>
 
@@ -1948,6 +2002,9 @@ function renderAccountView() {
 }
 
 function bindAccountEvents() {
+  document.getElementById("btn-open-privacy-guide")?.addEventListener("click", () => {
+    navigateTo("onboarding");
+  });
   document.getElementById("btn-sign-out")?.addEventListener("click", () => {
     signOut();
   });
@@ -2101,21 +2158,21 @@ function renderLocalConfigView() {
   return `
     <div class="sheet-header">
       <div class="sheet-header__titles">
-        <h2 class="sheet-title">${profile.name} · Local Server Configuration</h2>
+        <h2 class="sheet-title">${profile.name} · Game &amp; Ports</h2>
         <p class="sheet-subtitle">
-          Configure local target addresses and custom ports (<code data-ui>GAME-009</code>). Local targets stay strictly inside your host engine (<code data-ui>INV-1</code>).
+          Configure local target addresses and custom ports. Local targets always stay on your PC and are never uploaded.
         </p>
       </div>
       <div class="sheet-header__actions">
-        <button type="button" id="btn-back-to-games" class="gtt-btn gtt-btn-secondary">
-          Change Game
+        <button type="button" id="btn-back-to-games" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+          Switch Game
         </button>
-        <button type="button" id="btn-probe-targets" class="gtt-btn gtt-btn-secondary">
-          Check Server Reachability (L0 Probe)
+        <button type="button" id="btn-probe-targets" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+          Check Reachability
         </button>
         ${
           provisionable
-            ? `<button type="button" id="btn-setup-managed-server" class="gtt-btn gtt-btn-primary">
+            ? `<button type="button" id="btn-setup-managed-server" class="gtt-btn gtt-btn-primary gtt-btn-sm">
                 Set this up for me
                </button>`
             : ""
@@ -2123,26 +2180,25 @@ function renderLocalConfigView() {
       </div>
     </div>
 
-    <!-- SRV-003 & user-flows.md §5 Journey 5b: Provisioning Offer vs Plain Manual-Only Notice -->
     ${
       provisionable
         ? `
       <section id="provisionable-offer-banner" class="disclosure-callout" role="region" aria-label="Managed server setup option">
-        <strong>Managed Server Provisioning Available (<code data-ui>SRV-001</code>, <code data-ui>SRV-003</code>):</strong>
-        Click <strong>Set this up for me</strong> to download the official Minecraft: Java Edition server jar and pinned Java 21 runtime, verify SHA-256 digests before running, and generate safe loopback defaults (<code data-ui>127.0.0.1:25565</code>, RCON off, Query off). Manual configuration below remains equally supported.
+        <strong>Managed Server Available:</strong>
+        Click <strong>Set this up for me</strong> to download and run Minecraft: Java Edition with verified binaries and safe loopback defaults (<code data-ui>127.0.0.1:25565</code>). Manual configuration below remains supported.
       </section>
     `
         : `
       <section id="manual-only-provisioning-note" class="disclosure-callout" role="note" aria-label="Manual server configuration notice">
-        <strong>Manual server configuration only for ${profile.name} (<code data-ui>SRV-003</code>):</strong>
-        Automatic server provisioning is offered only for profiles on the verified provisionable list (<code data-ui>minecraft-java</code>). Start your ${profile.name} dedicated server manually and enter its local address and port below.
+        <strong>Manual configuration only for ${profile.name}:</strong>
+        Automatic server setup is currently offered for <code data-ui>minecraft-java</code> only. Start your ${profile.name} dedicated server manually and enter its local address and port below.
       </section>
     `
     }
 
     ${
       generalError
-        ? `<div class="field-error-message" role="alert" style="font-size: 14px;">${generalError}</div>`
+        ? `<div class="field-error-message" role="alert">${generalError}</div>`
         : ""
     }
 
@@ -2152,7 +2208,7 @@ function renderLocalConfigView() {
         <div class="panel">
           <div class="panel__head">
             <h3 class="panel__title">Local Target Policy</h3>
-            <span class="pill pill--ok">contracts.md §13</span>
+            <span class="pill pill--ok">Protected</span>
           </div>
           <p style="font-size: 13px; color: var(--muted);">
             The host engine validates every enabled mapping before opening local sockets:
@@ -2454,7 +2510,18 @@ const LOCAL_SERVER_STATE_SPEC = {
   Unknown: { token: "neutral", pill: "pill--idle", iconShape: "question-mark" },
 };
 
-// Engine <-> UI Client for loopback HTTP IPC (`T-070`, `T-073`, `contracts.md` §13)
+// Engine <-> UI Client for loopback HTTP IPC (`T-070`, `T-073`, `contracts.md` §13, `PNL-008`)
+function getGttSessionHeaders(extra = {}) {
+  const headers = Object.assign({}, extra);
+  if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+    const meta = document.querySelector('meta[name="gtt-session"]');
+    if (meta && meta.getAttribute && meta.getAttribute("content")) {
+      headers["X-GTT-Session"] = meta.getAttribute("content");
+    }
+  }
+  return headers;
+}
+
 const EngineClient = {
   isAvailable: null,
 
@@ -2465,7 +2532,7 @@ const EngineClient = {
       return false;
     }
     try {
-      const res = await window.fetch("/api/engine/status");
+      const res = await window.fetch("/api/engine/status", { headers: getGttSessionHeaders() });
       this.isAvailable = res.ok;
       return res.ok;
     } catch (_) {
@@ -2479,7 +2546,7 @@ const EngineClient = {
     try {
       const res = await window.fetch("/api/engine/start", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getGttSessionHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(options),
       });
       if (res.ok) {
@@ -2494,7 +2561,7 @@ const EngineClient = {
     try {
       const res = await window.fetch("/api/engine/stop", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getGttSessionHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ reason }),
       });
       if (res.ok) {
@@ -2507,7 +2574,7 @@ const EngineClient = {
   async getStatus() {
     if (!(await this.checkAvailable())) return null;
     try {
-      const res = await window.fetch("/api/engine/status");
+      const res = await window.fetch("/api/engine/status", { headers: getGttSessionHeaders() });
       if (res.ok) {
         return await res.json();
       }
@@ -2520,7 +2587,7 @@ const EngineClient = {
     try {
       const res = await window.fetch("/api/engine/configure", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getGttSessionHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ profile_id: profileId, mappings }),
       });
       if (res.ok) {
@@ -2535,7 +2602,7 @@ const EngineClient = {
     try {
       const res = await window.fetch("/api/engine/server/provision", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getGttSessionHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(options),
       });
       if (res.ok) {
@@ -2553,7 +2620,7 @@ const EngineClient = {
     try {
       const res = await window.fetch("/api/engine/server/start", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getGttSessionHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(options),
       });
       if (res.ok) {
@@ -2571,7 +2638,7 @@ const EngineClient = {
     try {
       const res = await window.fetch("/api/engine/server/stop", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getGttSessionHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(options),
       });
       if (res.ok) {
@@ -2584,7 +2651,7 @@ const EngineClient = {
   async getServerStatus() {
     if (!(await this.checkAvailable())) return null;
     try {
-      const res = await window.fetch("/api/engine/server/status");
+      const res = await window.fetch("/api/engine/server/status", { headers: getGttSessionHeaders() });
       if (res.ok) {
         return await res.json();
       }
@@ -2951,9 +3018,9 @@ async function triggerLiveServerProvisioning() {
     setManagedServerState("Verifying", { progressPercent: 45 });
     const provRes = await EngineClient.provisionServer({
       profile_id: state.selectedProfile.id,
-      jar_path: state.managedServer.jarPath || "C:\\Users\\chris\\Downloads\\server.jar",
+      jar_path: state.managedServer.jarPath || undefined,
       accept_eula: state.managedServer.termsAccepted,
-      version: "26.3",
+      version: state.managedServer.currentVersion || "1.21.1",
       max_players: 20,
     });
 
@@ -3230,62 +3297,44 @@ function renderDashboardView() {
     <!-- Sheet Header -->
     <div class="sheet-header">
       <div class="sheet-header__titles">
-        <h2 class="sheet-title">${state.selectedProfile.name} · Relay Session</h2>
+        <h2 class="sheet-title">${state.selectedProfile.name} · Relay Tunnel</h2>
         <p class="sheet-subtitle">
-          Region <span class="num">${SESSION_SUMMARY.relayRegion}</span> · Local target <code data-ui>${primaryCfg.host}:${primaryCfg.port}</code> stays on host (<code data-ui>INV-1</code>)
+          Optional VPS relay mode · Local target <code data-ui>${primaryCfg.host}:${primaryCfg.port}</code> stays strictly on your PC
         </p>
       </div>
       <div class="sheet-header__actions">
-        <button id="btn-change-game-dash" class="gtt-btn gtt-btn-secondary">
+        <button id="btn-change-game-dash" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
           Switch Game
         </button>
-        <button id="btn-edit-config" class="gtt-btn gtt-btn-secondary">
-          Edit Mappings
+        <button id="btn-edit-config" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+          Game &amp; Ports
         </button>
         ${
           !isTunnelActive
-            ? `<button id="btn-start-tunnel" class="gtt-btn gtt-btn-secondary" disabled title="Network tunneling is blocked: feature is still in development because we don't have a VPS yet.">
-                Start Tunnel (Blocked · No VPS)
+            ? `<button id="btn-start-tunnel" class="gtt-btn gtt-btn-secondary gtt-btn-sm" disabled title="VPS relay is not configured. Use Overlay Network (Tailscale or Radmin VPN) instead.">
+                Start Relay (No VPS)
                </button>`
-            : `<button id="btn-stop-tunnel" class="gtt-btn gtt-btn-destructive">
+            : `<button id="btn-stop-tunnel" class="gtt-btn gtt-btn-destructive gtt-btn-sm">
                 Stop Tunnel
                </button>`
         }
       </div>
     </div>
 
-    <!-- Network Tunneling Blocked Card (Feature in Development) -->
-    <div class="gtt-card dev-feature-card" id="card-tunneling-in-dev" role="region" aria-label="Network tunneling development status">
-      <div class="dev-card-header">
-        <div class="dev-card-badge-row">
-          <span class="pill pill--warn">Feature in Development</span>
-          <span class="pill pill--idle">Relay Offline · No VPS</span>
+    <!-- Optional VPS Relay Status Notice -->
+    <section class="panel sh-stack" id="card-tunneling-in-dev" role="region" aria-label="Relay tunnel status">
+      <div class="panel__head">
+        <div>
+          <h3 class="panel__title">VPS Relay Not Configured</h3>
+          <span class="panel__sub">Use Tailscale Node Sharing or Radmin VPN in Overlay Network for direct hosting without a VPS</span>
         </div>
-        <div class="dev-card-title-row">
-          <svg class="dev-card-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-            <line x1="12" y1="9" x2="12" y2="13"/>
-            <line x1="12" y1="17" x2="12.01" y2="17"/>
-          </svg>
-          <h3 class="gtt-card-title" style="margin: 0; font-size: 15px;">Network Tunneling is Blocked</h3>
-        </div>
+        <span class="pill pill--info">Optional Mode</span>
       </div>
-      <div class="dev-card-body">
-        <p style="margin: 0 0 8px 0; color: var(--text); line-height: 1.5; font-size: 14px;">
-          <strong>Network tunneling is currently blocked for all users because we do not have a VPS (relay server) deployed yet.</strong>
-        </p>
-        <p style="margin: 0 0 12px 0; color: var(--muted); font-size: 13px; line-height: 1.5;">
-          Public network tunneling requires remote relay infrastructure (a VPS) to securely route packets between external players and your host PC without opening router ports. This feature is actively in development and will be enabled once relay servers are provisioned.
-        </p>
-        <div class="dev-card-alternatives" style="background-color: var(--subtle); border: 1px solid var(--border); border-radius: var(--gtt-radius-control); padding: 12px 14px;">
-          <div style="font-weight: 600; font-size: 13px; color: var(--text); margin-bottom: 6px;">Available Alternatives:</div>
-          <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); line-height: 1.6;">
-            <li><strong>Managed Server:</strong> Run and supervise your Minecraft Java server locally on this PC using the <a href="#managed-server" id="link-to-managed-server" style="color: var(--accent); text-decoration: underline;">Managed Server</a> tab.</li>
-            <li><strong>Tailscale Node Sharing:</strong> Host on your local IP and invite friends using Tailscale's free peer-to-peer network (no VPS required).</li>
-          </ul>
-        </div>
+      <div class="sh-actions">
+        <button type="button" id="btn-open-overlay-from-dash" class="gtt-btn gtt-btn-primary gtt-btn-sm">Open Overlay Network</button>
+        <a href="#managed-server" id="link-to-managed-server" class="gtt-btn gtt-btn-secondary gtt-btn-sm">Open Managed Server</a>
       </div>
-    </div>
+    </section>
 
     <!-- 3-Part Independent Status Machine + Quota Cell in a Single Divided Strip (UX-002, FR-010, app-screens.md §5.2) -->
     <section class="kpis" role="region" aria-label="Service status summary">
@@ -3611,7 +3660,11 @@ function bindDashboardEvents() {
     });
   });
 
-  // Link inside dev card to navigate to Managed Server
+  document.getElementById("btn-open-overlay-from-dash")?.addEventListener("click", () => {
+    navigateTo("shared-hosting");
+  });
+
+  // Link inside notice card to navigate to Managed Server
   document.getElementById("link-to-managed-server")?.addEventListener("click", (e) => {
     e.preventDefault();
     navigateTo("managed-server");
@@ -3669,27 +3722,27 @@ function renderInvitationsView() {
   return `
     <div class="sheet-header">
       <div class="sheet-header__titles">
-        <h2 class="sheet-title">Invitations &amp; Guest Admission Control</h2>
+        <h2 class="sheet-title">Invitations</h2>
         <p class="sheet-subtitle">
-          Create scoped, expiring invitation links (<code data-ui>FR-007</code>). Secrets have &ge;128 bits of entropy, are shown once at creation, and are never stored in plaintext (<code data-ui>SEC-007</code>).
+          Create scoped, expiring invitation links. Secrets are shown once at creation and never stored in plaintext.
         </p>
       </div>
       <div class="sheet-header__actions">
-        <button type="button" id="btn-back-to-dash-from-inv" class="gtt-btn gtt-btn-secondary">
-          Back to Dashboard
+        <button type="button" id="btn-back-to-dash-from-inv" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+          Relay Tunnel
         </button>
       </div>
     </div>
 
-    <!-- One-Time Secret Banner (Shown ONLY immediately after creation; FR-007, contracts.md §5.11) -->
+    <!-- One-Time Secret Banner -->
     ${
       banner
         ? `
-      <section id="one-time-secret-banner" class="panel" style="border-color: var(--accent); background-color: var(--subtle);" role="region" aria-label="One-time invitation secret">
+      <section id="one-time-secret-banner" class="panel sh-stack" role="region" aria-label="One-time invitation secret">
         <div class="panel__head">
           <div>
             <h3 class="panel__title">One-Time Invitation Secret Created (<code data-ui>${banner.invitationId}</code>)</h3>
-            <span class="panel__sub">Copy this secret now. For security, it will never be shown again once dismissed (<code data-ui>contracts.md §5.12</code>).</span>
+            <span class="panel__sub">Copy this secret now. For security, it will never be shown again once dismissed.</span>
           </div>
           <span class="pill pill--warn">Shown Once Only</span>
         </div>
@@ -3704,7 +3757,7 @@ function renderInvitationsView() {
             Copy Secret
           </button>
           <button type="button" id="btn-dismiss-secret" class="gtt-btn gtt-btn-secondary">
-            I've Saved It · Dismiss
+            Dismiss
           </button>
         </div>
       </section>
@@ -3713,21 +3766,21 @@ function renderInvitationsView() {
     }
 
     <div class="workspace-grid">
-      <!-- Left 5 Columns: Create Invitation Form & Guest Claim Page Simulator (G1) -->
-      <div class="col-5" style="display: flex; flex-direction: column; gap: 16px;">
-        <form id="create-invitation-form" class="panel" novalidate>
+      <!-- Left 5 Columns: Create Invitation Form & Collapsible Invite Tester -->
+      <div class="col-5 sh-stack">
+        <form id="create-invitation-form" class="panel sh-stack" novalidate>
           <div class="panel__head">
-            <h3 class="panel__title">Create New Invitation (S8)</h3>
-            <span class="pill pill--info">POST /v1/tunnels/{id}/invitations</span>
+            <h3 class="panel__title">Create New Invitation</h3>
+            <span class="pill pill--info">One-Time Secret</span>
           </div>
           <div class="mapping-fields-grid">
             <div class="field-group">
               <label class="field-label" for="inv-expiry-select">Expires In</label>
               <select id="inv-expiry-select" class="field-input">
-                <option value="1800">30 minutes (1800s)</option>
-                <option value="3600" selected>1 hour (3600s)</option>
-                <option value="14400">4 hours (14400s)</option>
-                <option value="86400">24 hours (86400s)</option>
+                <option value="1800">30 minutes</option>
+                <option value="3600" selected>1 hour</option>
+                <option value="14400">4 hours</option>
+                <option value="86400">24 hours</option>
               </select>
             </div>
             <div class="field-group">
@@ -3735,64 +3788,64 @@ function renderInvitationsView() {
               <input type="number" id="inv-max-claims" class="field-input" value="4" min="1" max="32" />
             </div>
           </div>
-          <button type="submit" id="btn-create-invitation" class="gtt-btn gtt-btn-primary" style="width: 100%;">
+          <button type="submit" id="btn-create-invitation" class="gtt-btn gtt-btn-primary">
             Generate One-Time Invitation
           </button>
         </form>
 
-        <!-- Guest Claim Page Simulator (G1, FR-008, user-flows.md §7) -->
-        <form id="guest-claim-simulator-form" class="panel" novalidate>
-          <div class="panel__head">
-            <div>
-              <h3 class="panel__title">Guest Claim Page Preview (G1)</h3>
-              <span class="panel__sub">Simulates <code data-ui>POST /v1/invitations/claim</code></span>
-            </div>
-            <span class="pill pill--idle">Guest Web View</span>
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="sim-claim-secret">Invitation Secret to Claim</label>
-            <div class="copy-field-container">
-              <input type="text"
-                     id="sim-claim-secret"
-                     class="field-input"
-                     style="flex: 1;"
-                     value="${banner ? banner.secret : ""}"
-                     placeholder="Paste gtt_inv_... secret" />
-              <button type="submit" id="btn-simulate-claim" class="gtt-btn gtt-btn-secondary">
-                Claim as Guest
-              </button>
-            </div>
-          </div>
+        <!-- Collapsible Guest Claim Verification Tool -->
+        <details class="sh-group" ${claimPreview ? "open" : ""}>
+          <summary class="sh-group__summary">
+            <span>Test an Invite Code</span>
+            <span class="sh-group__meta">Optional</span>
+          </summary>
+          <div class="sh-group__body">
+            <form id="guest-claim-simulator-form" class="sh-stack" novalidate>
+              <div class="sh-field">
+                <label class="field-label" for="sim-claim-secret">Invitation Secret</label>
+                <div class="copy-field-container">
+                  <input type="text"
+                         id="sim-claim-secret"
+                         class="field-input sh-input-grow"
+                         value="${banner ? banner.secret : ""}"
+                         placeholder="Paste gtt_inv_... secret" />
+                  <button type="submit" id="btn-simulate-claim" class="gtt-btn gtt-btn-secondary">
+                    Test Claim
+                  </button>
+                </div>
+              </div>
 
-          ${
-            claimPreview
-              ? claimPreview.ok
-                ? `
-              <div id="guest-claim-preview-box" class="disclosure-callout" role="status">
-                <strong>Admitted (${claimPreview.data.game_name}):</strong><br>
-                Connect to <code data-ui>${claimPreview.data.public_address}</code> (admitted ${claimPreview.data.admitted_until}).<br>
-                <span>${claimPreview.data.instruction}</span><br>
-                <span style="font-size: 12px;">Tip: ${claimPreview.data.network_mismatch_tip}</span>
-              </div>
-            `
-                : `
-              <div id="guest-claim-preview-box" class="non-loopback-warning" role="alert">
-                <strong>${claimPreview.error.message}</strong>
-                <span style="font-size: 12px; color: var(--muted);">Code: <code data-ui>${claimPreview.error.code}</code> (uniform response for expired, revoked, exhausted, or unknown secrets)</span>
-              </div>
-            `
-              : ""
-          }
-        </form>
+              ${
+                claimPreview
+                  ? claimPreview.ok
+                    ? `
+                  <div id="guest-claim-preview-box" class="disclosure-callout" role="status">
+                    <strong>Admitted (${claimPreview.data.game_name}):</strong><br>
+                    Connect to <code data-ui>${claimPreview.data.public_address}</code> (admitted ${claimPreview.data.admitted_until}).<br>
+                    <span>${claimPreview.data.instruction}</span><br>
+                    <span class="sh-caption">Tip: ${claimPreview.data.network_mismatch_tip}</span>
+                  </div>
+                `
+                    : `
+                  <div id="guest-claim-preview-box" class="non-loopback-warning" role="alert">
+                    <strong>${claimPreview.error.message}</strong>
+                    <span class="sh-caption">Code: <code data-ui>${claimPreview.error.code}</code></span>
+                  </div>
+                `
+                  : ""
+              }
+            </form>
+          </div>
+        </details>
       </div>
 
-      <!-- Right 7 Columns: Invitations List (Never Shows Secrets) & Active Guest Admissions -->
-      <div class="col-7" style="display: flex; flex-direction: column; gap: 16px;">
+      <!-- Right 7 Columns: Invitations List & Active Guest Admissions -->
+      <div class="col-7 sh-stack">
         <div class="panel panel--flush">
           <div class="panel__head">
             <div>
-              <h3 class="panel__title">Tunnel Invitations (<code data-ui>FR-007</code>, <code data-ui>FR-009</code>)</h3>
-              <span class="panel__sub">List responses never include invitation secrets (<code data-ui>contracts.md §5.12</code>)</span>
+              <h3 class="panel__title">Active Invitations</h3>
+              <span class="panel__sub">Invitation secrets are never displayed again after creation</span>
             </div>
             <span class="pill pill--ok">${invitations.filter((i) => i.status === "active").length} Active</span>
           </div>
@@ -3955,28 +4008,28 @@ function renderTroubleshooterView() {
   return `
     <div class="sheet-header">
       <div class="sheet-header__titles">
-        <h2 class="sheet-title">Guided Troubleshooter &amp; Error Message Catalog</h2>
+        <h2 class="sheet-title">Troubleshooter</h2>
         <p class="sheet-subtitle">
-          Ordered 6-step diagnostic checks (<code data-ui>user-flows.md §12</code>) and reviewed cause-and-action guidance for every error code in <code data-ui>contracts.md §3</code> (<code data-ui>FR-015</code>, <code data-ui>UX-003</code>).
+          Step-by-step connection diagnostics and cause-and-action guidance for every error code.
         </p>
       </div>
       <div class="sheet-header__actions">
-        <button type="button" id="btn-export-diagnostics" class="gtt-btn gtt-btn-secondary">
-          Export Redacted Diagnostics (FR-013)
+        <button type="button" id="btn-export-diagnostics" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+          Export Redacted Diagnostics
         </button>
-        <button type="button" id="btn-rerun-troubleshooter" class="gtt-btn gtt-btn-primary">
+        <button type="button" id="btn-rerun-troubleshooter" class="gtt-btn gtt-btn-primary gtt-btn-sm">
           Re-Run Checks
         </button>
       </div>
     </div>
 
     <div class="workspace-grid">
-      <!-- Left 6 Columns: 6-Step Ordered Troubleshooter (user-flows.md §12) -->
+      <!-- Left 6 Columns: 6-Step Ordered Troubleshooter -->
       <div class="panel panel--flush col-6">
         <div class="panel__head">
           <div>
-            <h3 class="panel__title">6-Step Connection Troubleshooter (S9)</h3>
-            <span class="panel__sub">Reports each layer independently; never claims game acceptance from traffic alone</span>
+            <h3 class="panel__title">6-Step Connection Checks</h3>
+            <span class="panel__sub">Inspects each layer independently without guessing</span>
           </div>
         </div>
         <div class="table-scroll">
@@ -4116,6 +4169,7 @@ function renderManagedServerView() {
   const profile = state.selectedProfile;
   const provisionable = isProfileProvisionable(profile.id);
   const ms = state.managedServer;
+  const activeMsTab = state.managedServerTab === "backups" ? "backups" : "setup";
   const managedSpec = MANAGED_SERVER_STATE_SPEC[ms.state] || MANAGED_SERVER_STATE_SPEC["Not set up"];
   const managedBadgeClass = managedSpec.token;
   const stateMsg = MANAGED_SERVER_STATE_MESSAGES[ms.state] || MANAGED_SERVER_STATE_MESSAGES["Not set up"];
@@ -4139,131 +4193,147 @@ function renderManagedServerView() {
     : (failureGuidance ? failureGuidance.action : stateMsg.action);
 
   const stepMeta = [
-    { key: "download", label: "1. Download", detail: "Official server.jar + JRE 21" },
-    { key: "verify", label: "2. Verify SHA-256", detail: "Checked before execution (SRV-002)" },
+    { key: "download", label: "1. Download", detail: "Official server.jar + Java 21" },
+    { key: "verify", label: "2. Verify", detail: "SHA-256 check before launch" },
     { key: "configure", label: "3. Configure", detail: "127.0.0.1 · RCON & Query off" },
-    { key: "start", label: "4. Start Process", detail: "Windows Job Object (SRV-007)" },
+    { key: "start", label: "4. Launch", detail: "Supervised local server process" },
   ];
 
   return `
-    <div class="sheet-header">
-      <div class="sheet-header__titles">
-        <h2 class="sheet-title">Managed Server Setup (S12) · ${profile.name}</h2>
-        <p class="sheet-subtitle">
-          Provision, verify, back up, and update a local server without editing configuration files by hand (<code data-ui>SRV-001</code>, <code data-ui>SRV-006</code>, <code data-ui>SRV-009</code>).
-        </p>
-      </div>
-      <div class="sheet-header__actions">
-        <button type="button" id="btn-back-to-local-config" class="gtt-btn gtt-btn-secondary">
-          Manual Server Config (S5)
-        </button>
-        <button type="button" id="btn-back-to-dash-from-managed" class="gtt-btn gtt-btn-secondary">
-          Back to Dashboard
-        </button>
-      </div>
-    </div>
-
-    ${
-      !provisionable
-        ? `
-      <section id="managed-not-provisionable-card" class="non-loopback-warning" role="region" aria-label="Manual configuration required">
-        <div style="font-size: 15px; font-weight: 600;">
-          ${profile.name} uses manual server configuration (<code data-ui>SRV-003</code>)
+    <div class="ms-shell">
+      <div class="sheet-header">
+        <div class="sheet-header__titles">
+          <h2 class="sheet-title">Managed Server · ${profile.name}</h2>
+          <p class="sheet-subtitle">
+            Download, verify, launch, back up, and update your local Minecraft server.
+          </p>
         </div>
-        <p style="font-size: 13px; color: var(--muted);">
-          Automatic server provisioning is only offered for profiles on the verified provisionable allow-list (<code data-ui>minecraft-java</code>). Use Configure Server (S5) to point to your manually started ${profile.name} server.
-        </p>
-      </section>
-    `
-        : ""
-    }
-
-    <!-- 4th Separate Status Indicator: Managed Server (SRV-006, DESIGN.md §6) -->
-    <section class="managed-status-bar" role="region" aria-label="Managed server status indicator">
-      <div class="kpi" id="indicator-managed-server" data-indicator="managed-server" data-state="${ms.state}" data-token="${managedBadgeClass}" aria-live="${managedSpec.ariaLive}">
-        <div class="kpi__label">
-          <span>Managed Server Status (4th Indicator · <code data-ui>SRV-006</code>)</span>
+        <div class="sheet-header__actions">
+          <button type="button" id="btn-ms-open-properties" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+            Server Properties
+          </button>
+          <button type="button" id="btn-ms-open-console" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+            Whitelist &amp; Console
+          </button>
+          <button type="button" id="btn-back-to-local-config" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
+            Game &amp; Ports
+          </button>
         </div>
-        <div class="kpi__value-row">
-          <div class="indicator-badge ${managedBadgeClass}">
-            <span class="status-icon ${managedBadgeClass}" data-icon-shape="${managedSpec.iconShape}"></span>
-            <span class="kpi__value" data-role="indicator-value">${ms.state}</span>
+      </div>
+
+      ${
+        !provisionable
+          ? `
+        <section id="managed-not-provisionable-card" class="non-loopback-warning" role="region" aria-label="Manual configuration required">
+          <div class="ms-banner-title">
+            ${profile.name} uses manual server configuration
           </div>
-          <span class="pill ${managedSpec.pill}">v${ms.currentVersion}</span>
-        </div>
-        <div class="kpi__sub" data-role="managed-state-headline">${stateHeadline}</div>
-      </div>
+          <p class="ms-banner-copy ms-banner-copy--muted">
+            Automatic server setup is currently available for <code data-ui>minecraft-java</code> only. Use Game &amp; Ports to point to your local ${profile.name} server.
+          </p>
+        </section>
+      `
+          : ""
+      }
 
-      <div class="kpi">
-        <div class="kpi__label">
-          <span>Reviewed State Cause &amp; Next Action</span>
+      <!-- 4th Separate Status Indicator: Managed Server (SRV-006, DESIGN.md §6) -->
+      <section class="managed-status-bar" role="region" aria-label="Managed server status indicator">
+        <div class="kpi" id="indicator-managed-server" data-indicator="managed-server" data-state="${ms.state}" data-token="${managedBadgeClass}" aria-live="${managedSpec.ariaLive}">
+          <div class="kpi__label">
+            <span>Managed Server Status</span>
+            <span class="pill ${managedSpec.pill}">v${ms.currentVersion}</span>
+          </div>
+          <div class="kpi__value-row">
+            <div class="indicator-badge ${managedBadgeClass}">
+              <span class="status-icon ${managedBadgeClass}" data-icon-shape="${managedSpec.iconShape}"></span>
+              <span class="kpi__value" data-role="indicator-value">${ms.state}</span>
+            </div>
+          </div>
+          <div class="kpi__sub" data-role="managed-state-headline">${stateHeadline}</div>
         </div>
-        <div style="font-size: 13px; color: var(--text);" data-role="managed-state-cause">
-          <strong>Cause:</strong> ${failureGuidance ? failureGuidance.cause : stateMsg.cause}
-        </div>
-        <div style="font-size: 13px; color: var(--muted);" data-role="managed-state-action">
-          <strong>Next step:</strong> ${stateAction}
-        </div>
-      </div>
-    </section>
 
-    <!-- Honest Cancellation Summary if Cancelled (DESIGN.md §8, user-flows.md §5 step 3) -->
-    ${
-      ms.cancelSummary
-        ? `
-      <div id="managed-cancel-summary" class="disclosure-callout" role="status">
-        <strong>Provisioning Cancelled:</strong> ${ms.cancelSummary}
-      </div>
-    `
-        : ""
-    }
-
-    <!-- Crash or Failure Banner with Log Excerpt Behind Details (DESIGN.md §6, user-flows.md §5 step 6) -->
-    ${
-      ms.state === "Crashed" || ms.state === "Failed"
-        ? `
-      <section id="managed-failure-banner" class="non-loopback-warning" role="alert" aria-label="Managed server failure details">
-        <div style="font-size: 15px; font-weight: 600;">
-          ${failureGuidance ? failureGuidance.title : stateMsg.headline}
-          ${ms.state === "Crashed" ? `(Restart attempt ${ms.restartAttempt} / ${ms.maxRestartAttempts})` : ""}
+        <div class="managed-status-bar__guidance">
+          <div class="ms-guidance-line" data-role="managed-state-cause">
+            <strong>Status details:</strong> ${failureGuidance ? failureGuidance.cause : stateMsg.cause}
+          </div>
+          <div class="ms-guidance-line ms-guidance-line--muted" data-role="managed-state-action">
+            <strong>Next step:</strong> ${stateAction}
+          </div>
         </div>
-        <p style="font-size: 13px;"><strong>Cause:</strong> ${failureGuidance ? failureGuidance.cause : stateMsg.cause}</p>
-        <p style="font-size: 13px;"><strong>Action:</strong> ${failureGuidance ? failureGuidance.action : stateMsg.action}</p>
-        ${
-          ms.artifactDiscarded
-            ? `<p style="font-size: 13px; font-weight: 600;">Security guarantee (SRV-002): The unverified download artifact was discarded and never executed.</p>`
-            : ""
-        }
-        ${
-          ms.state === "Crashed" || ms.failureCode === "srv_process_crashed" || ms.failureCode === "srv_restart_limit_reached"
-            ? `
-          <details id="managed-crash-details">
-            <summary style="cursor: pointer; font-weight: 600; font-size: 13px;">Details · Show crash log excerpt</summary>
-            <pre style="margin-top: 8px; padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; overflow-x: auto;">${ms.crashLogExcerpt}</pre>
-          </details>
-        `
-            : ""
-        }
       </section>
-    `
-        : ""
-    }
 
-    <div class="workspace-grid">
-      <!-- Left 7 Columns: EULA Gate, Multi-Step Provisioning Progress & Generated Config Summary -->
-      <div class="col-7" style="display: flex; flex-direction: column; gap: 16px;">
-        <div class="panel">
+      <!-- Honest Cancellation Summary if Cancelled (DESIGN.md §8) -->
+      ${
+        ms.cancelSummary
+          ? `
+        <div id="managed-cancel-summary" class="disclosure-callout" role="status">
+          <strong>Setup Cancelled:</strong> ${ms.cancelSummary}
+        </div>
+      `
+          : ""
+      }
+
+      <!-- Crash or Failure Banner with Log Excerpt Behind Details (DESIGN.md §6) -->
+      ${
+        ms.state === "Crashed" || ms.state === "Failed"
+          ? `
+        <section id="managed-failure-banner" class="non-loopback-warning" role="alert" aria-label="Managed server failure details">
+          <div class="ms-banner-title">
+            ${failureGuidance ? failureGuidance.title : stateMsg.headline}
+            ${ms.state === "Crashed" ? `(Restart attempt ${ms.restartAttempt} / ${ms.maxRestartAttempts})` : ""}
+          </div>
+          <p class="ms-banner-copy"><strong>Cause:</strong> ${failureGuidance ? failureGuidance.cause : stateMsg.cause}</p>
+          <p class="ms-banner-copy"><strong>Action:</strong> ${failureGuidance ? failureGuidance.action : stateMsg.action}</p>
+          ${
+            ms.artifactDiscarded
+              ? `<p class="ms-banner-copy"><strong>Security check:</strong> The unverified download artifact was discarded and never executed.</p>`
+              : ""
+          }
+          ${
+            ms.state === "Crashed" || ms.failureCode === "srv_process_crashed" || ms.failureCode === "srv_restart_limit_reached"
+              ? `
+            <details id="managed-crash-details" class="sh-group">
+              <summary class="sh-group__summary">
+                <span>Crash Log Excerpt</span>
+                <span class="sh-group__meta">Details</span>
+              </summary>
+              <div class="sh-group__body">
+                <pre class="sh-code-box">${ms.crashLogExcerpt}</pre>
+              </div>
+            </details>
+          `
+              : ""
+          }
+        </section>
+      `
+          : ""
+      }
+
+      <!-- Clean 2-Tab Sub-Navigation (Properties & Whitelist/Console have their own Server sidebar pages) -->
+      <div class="sh-tabs" role="tablist" aria-label="Managed Server Sections">
+        <button type="button" class="sh-tab" role="tab" data-ms-tab="setup" aria-selected="${activeMsTab === "setup" ? "true" : "false"}">
+          <span>Setup &amp; Launch</span>
+        </button>
+        <button type="button" class="sh-tab" role="tab" data-ms-tab="backups" aria-selected="${activeMsTab === "backups" ? "true" : "false"}">
+          <span>Backups &amp; Updates</span>
+          <span class="pill pill--idle">${ms.backups.length}</span>
+        </button>
+      </div>
+
+      <!-- TAB 1: SETUP, MOJANG JAR DOWNLOAD & LAUNCH -->
+      <div class="sh-pane" data-ms-pane="setup" role="tabpanel" ${activeMsTab !== "setup" ? "hidden" : ""}>
+        <section class="panel sh-stack" aria-label="Server Setup and Launch">
           <div class="panel__head">
             <div>
-              <h3 class="panel__title">1. Host EULA Confirmation &amp; Provisioning Steps (<code data-ui>SRV-001</code>, <code data-ui>SRV-002</code>)</h3>
-              <span class="panel__sub">The app never accepts terms on your behalf and never executes unverified binaries</span>
+              <h3 class="panel__title">Server Setup &amp; Launch</h3>
+              <span class="panel__sub">Confirm the Minecraft EULA, choose or download your server JAR, and launch locally</span>
             </div>
             <span class="pill ${ms.termsAccepted ? "pill--ok" : "pill--warn"}">
-              ${ms.termsAccepted ? "EULA Confirmed by Host" : "EULA Confirmation Required"}
+              ${ms.termsAccepted ? "EULA Confirmed" : "EULA Required"}
             </span>
           </div>
 
-          <label class="checkbox-label" for="checkbox-accept-eula">
+          <label class="ms-eula-card" for="checkbox-accept-eula">
             <input type="checkbox"
                    id="checkbox-accept-eula"
                    ${ms.termsAccepted ? "checked" : ""} />
@@ -4272,19 +4342,21 @@ function renderManagedServerView() {
             </span>
           </label>
 
-          <div class="field-group" style="margin-top: 12px; margin-bottom: 12px;">
-            <label class="field-label" for="input-server-jar-path">Minecraft Server JAR File Path (SRV-001, SRV-002)</label>
+          <div id="ms-version-downloader-slot"></div>
+
+          <div class="sh-field">
+            <label class="field-label" for="input-server-jar-path">Local Server JAR Path (optional override)</label>
             <input type="text"
                    id="input-server-jar-path"
                    class="field-input"
-                   value="${ms.jarPath || 'C:\\Users\\chris\\Downloads\\server.jar'}"
-                   placeholder="e.g. C:\Users\chris\Downloads\server.jar" />
-            <span class="field-help" style="font-size: 12px; color: var(--muted); margin-top: 4px; display: block;">
-              Official Minecraft Java server artifact verified via SHA-256 before launch (<code data-ui>SRV-001</code>, <code data-ui>SRV-002</code>).
+                   value="${ms.jarPath || ""}"
+                   placeholder="Leave blank to use downloaded server.jar, or enter a local path" />
+            <span class="sh-caption">
+              Official Minecraft Java server file, verified before execution.
             </span>
           </div>
 
-          <!-- Discrete 4-Step Progress (Download -> Verify -> Configure -> Start, DESIGN.md §8) -->
+          <!-- Discrete 4-Step Progress at full width (Download -> Verify -> Configure -> Launch) -->
           <div class="provisioning-stepper" role="list" aria-label="Provisioning steps">
             ${stepMeta
               .map((s) => {
@@ -4295,9 +4367,11 @@ function renderManagedServerView() {
                 if (st === "failed") stepClass = "is-failed";
                 return `
                   <div class="provisioning-step ${stepClass}" data-step-key="${s.key}" data-step-status="${st}" role="listitem">
-                    <div style="font-size: 13px; font-weight: 600;">${s.label}</div>
-                    <div style="font-size: 12px; color: var(--muted);">${s.detail}</div>
-                    <div style="font-size: 12px; font-weight: 600; text-transform: uppercase;">${st}</div>
+                    <div class="provisioning-step__head">
+                      <span class="provisioning-step__title">${s.label}</span>
+                      <span class="provisioning-step__status">${st}</span>
+                    </div>
+                    <div class="provisioning-step__detail">${s.detail}</div>
                   </div>
                 `;
               })
@@ -4308,11 +4382,11 @@ function renderManagedServerView() {
             <div class="progress-fill" style="width: ${ms.progressPercent}%;"></div>
           </div>
 
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
-            <span style="font-size: 13px; color: var(--muted);">
-              Progress: <strong>${ms.progressPercent}%</strong> · Loopback listen address: <code data-ui>${ms.listenAddress}</code>
+          <div class="ms-progress-footer">
+            <span class="sh-caption">
+              Progress: <strong>${ms.progressPercent}%</strong> · Local bind: <code data-ui>${ms.listenAddress}</code>
             </span>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <div class="sh-actions">
               ${
                 isInProgress
                   ? `
@@ -4320,7 +4394,7 @@ function renderManagedServerView() {
                   Next Step
                 </button>
                 <button type="button" id="btn-cancel-provisioning" class="gtt-btn gtt-btn-destructive gtt-btn-sm">
-                  Cancel Provisioning
+                  Cancel Setup
                 </button>
               `
                   : ""
@@ -4340,85 +4414,41 @@ function renderManagedServerView() {
               }
             </div>
           </div>
+        </section>
 
-          <div style="margin-top: 14px;">
-            <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px; color: var(--text);">Server Console Output (<code data-ui>SRV-007</code>)</div>
-            <pre id="managed-console-output" style="max-height: 160px; overflow-y: auto; padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; font-family: monospace; line-height: 1.4; color: var(--text);">${ms.crashLogExcerpt || "No server logs yet. Agree to the EULA above and click 'Provision &amp; Start Server'."}</pre>
+        <details class="sh-group" ${ms.crashLogExcerpt ? "open" : ""}>
+          <summary class="sh-group__summary">
+            <span>Recent Process Output</span>
+            <span class="sh-group__meta">Open Whitelist &amp; Console for interactive stdin</span>
+          </summary>
+          <div class="sh-group__body">
+            <pre id="managed-console-output" class="sh-code-box sh-console">${ms.crashLogExcerpt || "No server logs yet. Confirm the EULA above and click 'Provision &amp; Start Server'."}</pre>
           </div>
-        </div>
-
-        <!-- Generated Safe Configuration Summary (SRV-004, user-flows.md §5 step 4) -->
-        <div class="panel panel--flush">
-          <div class="panel__head">
-            <div>
-              <h3 class="panel__title">Generated Safe Server Configuration (<code data-ui>SRV-004</code>)</h3>
-              <span class="panel__sub">Loopback bound (<code data-ui>127.0.0.1</code>); RCON and Query disabled by default for Java Edition</span>
-            </div>
-            <span class="pill pill--ok">server.properties</span>
-          </div>
-          <div class="table-scroll">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Setting</th>
-                  <th>Generated Value</th>
-                  <th>Security Rationale</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><code data-ui>server-ip</code></td>
-                  <td><code data-ui>${ms.generatedConfig.serverIp}</code></td>
-                  <td>Loopback only; never exposed on LAN without explicit host action (INV-1, SRV-004)</td>
-                </tr>
-                <tr>
-                  <td><code data-ui>server-port</code></td>
-                  <td><code data-ui>${ms.generatedConfig.serverPort}</code></td>
-                  <td>Matches profile default TCP mapping</td>
-                </tr>
-                <tr>
-                  <td><code data-ui>enable-rcon</code></td>
-                  <td><code data-ui>${String(ms.generatedConfig.enableRcon)}</code></td>
-                  <td>Remote admin console disabled by default (GAME-002, GAME-008)</td>
-                </tr>
-                <tr>
-                  <td><code data-ui>enable-query</code></td>
-                  <td><code data-ui>${String(ms.generatedConfig.enableQuery)}</code></td>
-                  <td>UT3 status query disabled by default (GAME-008)</td>
-                </tr>
-                <tr>
-                  <td><code data-ui>online-mode</code></td>
-                  <td><code data-ui>${String(ms.generatedConfig.onlineMode)}</code></td>
-                  <td>Mojang session authentication stays enabled</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+        </details>
       </div>
 
-      <!-- Right 5 Columns: World Backups, Restore & Version Update (SRV-009) -->
-      <div class="col-5" style="display: flex; flex-direction: column; gap: 16px;">
-        <div class="panel">
+      <!-- TAB 2: BACKUPS & UPDATES -->
+      <div class="sh-pane" data-ms-pane="backups" role="tabpanel" ${activeMsTab !== "backups" ? "hidden" : ""}>
+        <section class="panel sh-stack" aria-label="Server Version and Updates">
           <div class="panel__head">
             <div>
-              <h3 class="panel__title">Server Version &amp; Update (<code data-ui>SRV-009</code>)</h3>
+              <h3 class="panel__title">Server Version &amp; Updates</h3>
               <span class="panel__sub">Installed: <code data-ui>v${ms.currentVersion}</code> · Available: <code data-ui>v${ms.availableUpdateVersion}</code></span>
             </div>
             <button type="button" id="btn-update-managed-server" class="gtt-btn gtt-btn-primary gtt-btn-sm">
               Update to v${ms.availableUpdateVersion}
             </button>
           </div>
-          <p style="font-size: 13px; color: var(--muted);">
-            Updating while a tunnel is active asks for confirmation first because restarting the local game server disconnects active players. An automatic world backup is created before every update.
+          <p class="sh-caption">
+            Updating while a tunnel is active asks for confirmation first because restarting disconnects players. A world backup is created automatically before every update.
           </p>
-        </div>
+        </section>
 
-        <div class="panel panel--flush">
+        <section class="panel panel--flush" aria-label="World Backups and Restore">
           <div class="panel__head">
             <div>
-              <h3 class="panel__title">World Backups &amp; Restore (<code data-ui>SRV-009</code>)</h3>
-              <span class="panel__sub">${ms.backups.length} snapshots saved locally</span>
+              <h3 class="panel__title">World Backups &amp; Restore</h3>
+              <span class="panel__sub">${ms.backups.length} local snapshots stored on your PC</span>
             </div>
             <button type="button" id="btn-create-world-backup" class="gtt-btn gtt-btn-secondary gtt-btn-sm">
               Create Backup Now
@@ -4429,7 +4459,7 @@ function renderManagedServerView() {
               <thead>
                 <tr>
                   <th>Backup ID</th>
-                  <th>Label &amp; Version</th>
+                  <th>Snapshot</th>
                   <th class="num">Size</th>
                   <th class="num">Action</th>
                 </tr>
@@ -4441,8 +4471,8 @@ function renderManagedServerView() {
                   <tr data-backup-id="${b.id}">
                     <td><code data-ui>${b.id}</code></td>
                     <td>
-                      <div style="font-weight: 600;">${b.label}</div>
-                      <div style="font-size: 12px; color: var(--muted);">v${b.version} · ${b.createdAt}</div>
+                      <div class="ms-backup-title">${b.label}</div>
+                      <div class="ms-backup-meta">v${b.version} · ${b.createdAt}</div>
                     </td>
                     <td class="num">${b.sizeMb.toFixed(1)} MB</td>
                     <td class="num">
@@ -4457,7 +4487,7 @@ function renderManagedServerView() {
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       </div>
     </div>
 
@@ -4465,7 +4495,7 @@ function renderManagedServerView() {
     <div id="managed-update-confirmation-modal" class="modal-overlay ${state.isManagedUpdateModalOpen ? "active" : ""}">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="managed-update-modal-title">
         <h3 id="managed-update-modal-title" class="gtt-card-title">Update Server While Tunnel Is Active?</h3>
-        <p style="color: var(--muted); line-height: 1.5;">
+        <p class="ms-modal-body">
           Your tunnel is currently <strong>${state.tunnelState}</strong>. Updating the managed server to <strong>v${state.pendingManagedUpdateVersion || ms.availableUpdateVersion}</strong> will restart the server process and disconnect connected players. A world backup will be created automatically before updating.
         </p>
         <div class="modal-actions">
@@ -4482,6 +4512,27 @@ function renderManagedServerView() {
 }
 
 function bindManagedServerEvents() {
+  document.querySelectorAll("[data-ms-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetTab = btn.getAttribute("data-ms-tab") || "setup";
+      state.managedServerTab = targetTab;
+      document.querySelectorAll("[data-ms-tab]").forEach((t) => {
+        t.setAttribute("aria-selected", t.getAttribute("data-ms-tab") === targetTab ? "true" : "false");
+      });
+      document.querySelectorAll("[data-ms-pane]").forEach((pane) => {
+        pane.hidden = pane.getAttribute("data-ms-pane") !== targetTab;
+      });
+    });
+  });
+
+  document.getElementById("btn-ms-open-properties")?.addEventListener("click", () => {
+    navigateTo("server-properties");
+  });
+
+  document.getElementById("btn-ms-open-console")?.addEventListener("click", () => {
+    navigateTo("server-console");
+  });
+
   document.getElementById("btn-back-to-local-config")?.addEventListener("click", () => {
     navigateTo("local-config");
   });

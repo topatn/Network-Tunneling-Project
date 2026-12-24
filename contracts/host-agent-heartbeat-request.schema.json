@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtt.invalid/contracts/host-agent-heartbeat-request.schema.json",
+  "title": "HostAgentHeartbeatRequest",
+  "description": "Request body for POST /internal/v1/host-agents/heartbeat (contracts.md section 7, ADR-024). Overlay addresses only; no local targets (INV-1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["servers"],
+  "properties": {
+    "servers": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["server_id", "runtime_state", "transport_mode", "player_count", "max_players"],
+        "properties": {
+          "server_id": { "type": "string", "format": "uuid" },
+          "runtime_state": { "type": "string", "enum": ["offline", "starting", "online", "stopping", "failed"] },
+          "transport_mode": { "type": "string", "enum": ["tailscale", "radmin", "none"] },
+          "server_version": { "type": ["string", "null"], "maxLength": 64 },
+          "overlay_host": { "type": ["string", "null"], "maxLength": 64 },
+          "overlay_dns_name": { "type": ["string", "null"], "maxLength": 253 },
+          "overlay_port": { "type": ["integer", "null"], "minimum": 1024, "maximum": 65535 },
+          "radmin_network_name": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+          "player_count": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "max_players": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "status_message": { "type": ["string", "null"], "maxLength": 256 }
+        }
+      }
+    }
+  }
+}

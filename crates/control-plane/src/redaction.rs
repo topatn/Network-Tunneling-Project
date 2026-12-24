@@ -16,12 +16,29 @@ use std::net::IpAddr;
 /// Sensitive field keys whose values must always be redacted in structured or text logs.
 pub const SENSITIVE_FIELD_KEYS: &[&str] = &[
     "access_token",
+    "agent_token",
     "allocation_token",
+    "api_token",
     "code_verifier",
+    "ephemeral_tailscale_invite_url",
+    "invite_url",
     "password",
+    "radmin_password",
     "refresh_token",
     "secret",
     "token",
+];
+
+/// Prefixes for high-entropy GTT secrets, Tailscale API keys, and single-use Tailscale node-share
+/// invite URLs that must never appear unredacted in logs or diagnostics (`PRIV-002`, `PNL-003`).
+pub const SENSITIVE_VALUE_PREFIXES: &[&str] = &[
+    "gtt_ha_",
+    "gtt_sinv_",
+    "gtt_inv_",
+    "gtt_ui_",
+    "gtt_rt_",
+    "tskey-api-",
+    "https://login.tailscale.com/admin/invite/",
 ];
 
 /// Mask a guest source IP address for owner-facing display in `GET /v1/tunnels/{id}/admissions`
@@ -102,7 +119,7 @@ pub fn redact_json_value(value: &mut serde_json::Value) {
         serde_json::Value::String(s) => {
             if is_raw_ip_token(s) {
                 *s = "[REDACTED-IP]".to_owned();
-            } else if looks_like_compact_jwt(s) {
+            } else if looks_like_compact_jwt(s) || looks_like_prefixed_secret(s) {
                 *s = "[REDACTED-TOKEN]".to_owned();
             }
         }
@@ -144,6 +161,9 @@ pub fn scan_for_sensitive_leaks(text: &str) -> Vec<&'static str> {
         if looks_like_compact_jwt(trimmed) {
             push_unique(&mut findings, "compact_signed_token");
         }
+        if looks_like_prefixed_secret(trimmed) {
+            push_unique(&mut findings, "prefixed_secret_or_invite_url");
+        }
         if let Some((k, v)) = split_kv(trimmed) {
             let k_lower = k.to_ascii_lowercase();
             if SENSITIVE_FIELD_KEYS.iter().any(|s| k_lower == *s)
@@ -157,6 +177,9 @@ pub fn scan_for_sensitive_leaks(text: &str) -> Vec<&'static str> {
             }
             if looks_like_compact_jwt(v) {
                 push_unique(&mut findings, "compact_signed_token");
+            }
+            if looks_like_prefixed_secret(v) {
+                push_unique(&mut findings, "prefixed_secret_or_invite_url");
             }
         }
     }
@@ -196,6 +219,9 @@ fn scan_json_leaks(val: &serde_json::Value, findings: &mut Vec<&'static str>) {
             if looks_like_compact_jwt(s) {
                 push_unique(findings, "compact_signed_token");
             }
+            if looks_like_prefixed_secret(s) {
+                push_unique(findings, "prefixed_secret_or_invite_url");
+            }
         }
         _ => {}
     }
@@ -211,7 +237,7 @@ fn redact_whitespace_token(token: &str) -> String {
         if is_raw_ip_token(v_clean) {
             return format!("{k}=[REDACTED-IP]");
         }
-        if looks_like_compact_jwt(v_clean) {
+        if looks_like_compact_jwt(v_clean) || looks_like_prefixed_secret(v_clean) {
             return format!("{k}=[REDACTED-TOKEN]");
         }
     }
@@ -220,7 +246,7 @@ fn redact_whitespace_token(token: &str) -> String {
     if is_raw_ip_token(clean) {
         return "[REDACTED-IP]".to_owned();
     }
-    if looks_like_compact_jwt(clean) {
+    if looks_like_compact_jwt(clean) || looks_like_prefixed_secret(clean) {
         return "[REDACTED-TOKEN]".to_owned();
     }
 
@@ -282,6 +308,15 @@ fn looks_like_compact_jwt(s: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     };
     is_b64url(p1) && is_b64url(p2) && is_b64url(p3)
+}
+
+fn looks_like_prefixed_secret(s: &str) -> bool {
+    if is_redacted_marker(s) {
+        return false;
+    }
+    SENSITIVE_VALUE_PREFIXES
+        .iter()
+        .any(|prefix| s.starts_with(prefix) && s.len() > prefix.len())
 }
 
 fn push_unique(vec: &mut Vec<&'static str>, item: &'static str) {

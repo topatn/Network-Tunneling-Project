@@ -15,6 +15,7 @@
 pub mod control;
 pub mod framing;
 pub mod http;
+pub mod panel;
 pub mod state;
 pub mod token;
 pub mod validate;
@@ -38,6 +39,24 @@ pub use http::{
     ErrorResponse, IssueTunnelTokenResponse, MappingRequest, Protocol, RelayEndpointDto,
     StartTunnelResponse, Tunnel, TunnelMappingDto, TunnelState, UserProfileResponse,
     MAX_TUNNEL_MAPPINGS,
+};
+pub use panel::{
+    is_valid_minecraft_username, is_valid_optional_timestamp, is_valid_overlay_dns_name,
+    is_valid_overlay_host, is_valid_panel_label, is_valid_tailscale_invite_url,
+    is_valid_terraria_world_name, ClaimServerInviteRequest, CompleteServerCommandRequest,
+    CreateServerCommandRequest, CreateServerInviteRequest, CreateSharedServerRequest,
+    EffectiveServerState, HostAgentCommandsResponse, HostAgentHeartbeatRequest,
+    HostAgentHeartbeatResponse, HostAgentServerReport, HostOsFamily, OperatorSettingsPatch,
+    OverlayTransportMode, RegisterHostAgentRequest, RegisterHostAgentResponse, ServerApprovalMode,
+    ServerCommandDecisionRequest, ServerCommandDto, ServerCommandKind, ServerCommandPayload,
+    ServerCommandStatus, ServerInviteResponse, ServerMemberDto, ServerMemberRole,
+    ServerRuntimeState, SharedServerConnectDto, SharedServerDto, TerrariaOperatorSettingsPatch,
+    UpdateServerMemberRoleRequest, UpdateSharedServerRequest, DEFAULT_IDLE_SHUTDOWN_MINUTES,
+    DEFAULT_MAX_PLAYERS, HOST_AGENT_TOKEN_PREFIX, HOST_HEARTBEAT_STALE_SECS, MAX_HEARTBEAT_SERVERS,
+    MAX_IDLE_SHUTDOWN_MINUTES, MAX_OVERLAY_DNS_LEN, MAX_PANEL_LABEL_LEN, MAX_REMOTE_LOG_LINES,
+    MAX_REMOTE_LOG_LINE_LEN, MAX_SHARED_SERVER_PLAYERS, MAX_STATUS_MESSAGE_LEN,
+    MAX_TAILSCALE_INVITE_URL_LEN, MIN_IDLE_SHUTDOWN_MINUTES, SERVER_INVITE_PREFIX,
+    TAILSCALE_INVITE_URL_PREFIX,
 };
 pub use state::{EngineSessionEvent, EngineSessionState, InvalidSessionTransition};
 pub use token::{
@@ -152,6 +171,21 @@ pub fn validate_contract_payload(
                 ));
             }
             msg.validate().map_err(ContractError::Validation)
+        }
+        "contracts/create-shared-server-request.schema.json" => {
+            let parsed: CreateSharedServerRequest = serde_json::from_value(payload.clone())
+                .map_err(|e| ContractError::MalformedPayload(e.to_string()))?;
+            parsed.validate().map_err(ContractError::Validation)
+        }
+        "contracts/create-server-command-request.schema.json" => {
+            let parsed: CreateServerCommandRequest = serde_json::from_value(payload.clone())
+                .map_err(|e| ContractError::MalformedPayload(e.to_string()))?;
+            parsed.validate().map_err(ContractError::Validation)
+        }
+        "contracts/host-agent-heartbeat-request.schema.json" => {
+            let parsed: HostAgentHeartbeatRequest = serde_json::from_value(payload.clone())
+                .map_err(|e| ContractError::MalformedPayload(e.to_string()))?;
+            parsed.validate().map_err(ContractError::Validation)
         }
         other => Err(ContractError::UnknownSchema(other.to_owned())),
     }

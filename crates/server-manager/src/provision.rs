@@ -71,6 +71,27 @@ pub fn provisionable_with_minecraft_java() -> ProvisionableSet {
     ProvisionableSet::from_verified(vec![minecraft_java_acquisition_record()])
 }
 
+/// Official acquisition record for Vanilla Terraria Dedicated Server (`ADR-025`, `SRV-002`,
+/// `SRV-003`, `E-22`).
+pub fn terraria_acquisition_record() -> AcquisitionRecord {
+    AcquisitionRecord {
+        profile_id: "terraria".to_owned(),
+        experiment: "E-22".to_owned(),
+        source: "Local Steam TerrariaServer.exe or official terraria.org dedicated server ZIP"
+            .to_owned(),
+        verification: "Pinned SHA-256 verification + zip-slip archive check (ADR-025)".to_owned(),
+    }
+}
+
+/// Default provisionable set containing both Minecraft: Java Edition (`ADR-013`) and Vanilla
+/// Terraria (`ADR-025`).
+pub fn provisionable_default() -> ProvisionableSet {
+    ProvisionableSet::from_verified(vec![
+        minecraft_java_acquisition_record(),
+        terraria_acquisition_record(),
+    ])
+}
+
 /// The set of games that may be provisioned.
 #[derive(Debug, Clone, Default)]
 pub struct ProvisionableSet {

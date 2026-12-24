@@ -466,6 +466,7 @@ fn child_process_supervision_distinguishes_refused_start_restarts_crashes_stops_
         args: vec!["/C".to_owned(), "echo Done (0.1s)!".to_owned()],
         required_java_major: 25,
         selected_java_major: 25,
+        runtime_kind: gtt_engine::ServerRuntimeKind::MinecraftJava,
     };
     assert!(matches!(
         engine.start_managed_server("minecraft-java", dummy_spec),
@@ -486,6 +487,7 @@ fn child_process_supervision_distinguishes_refused_start_restarts_crashes_stops_
         ],
         required_java_major: 25,
         selected_java_major: 25,
+        runtime_kind: gtt_engine::ServerRuntimeKind::MinecraftJava,
     };
     let state = engine.start_managed_server("minecraft-java", refused_spec)?;
     assert_eq!(state, ManagedServerState::Starting);
@@ -527,6 +529,7 @@ fn child_process_supervision_distinguishes_refused_start_restarts_crashes_stops_
         ],
         required_java_major: 25,
         selected_java_major: 25,
+        runtime_kind: gtt_engine::ServerRuntimeKind::MinecraftJava,
     };
     let _ = engine.start_managed_server("minecraft-java", crash_after_ready_spec)?;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -579,6 +582,7 @@ fn child_process_supervision_distinguishes_refused_start_restarts_crashes_stops_
         ],
         required_java_major: 25,
         selected_java_major: 25,
+        runtime_kind: gtt_engine::ServerRuntimeKind::MinecraftJava,
     };
 
     let _ = engine.start_managed_server("minecraft-java", interactive_spec.clone())?;
@@ -651,6 +655,7 @@ fn child_process_supervision_distinguishes_refused_start_restarts_crashes_stops_
         ],
         required_java_major: 25,
         selected_java_major: 25,
+        runtime_kind: gtt_engine::ServerRuntimeKind::MinecraftJava,
     };
     let _ = engine.start_managed_server("minecraft-java", drop_spec)?;
     let deadline = Instant::now() + Duration::from_secs(10);

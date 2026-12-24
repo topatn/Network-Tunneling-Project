@@ -7,5 +7,7 @@
 
 pub mod credentials;
 pub mod engine_bridge;
+pub mod host_agent;
 pub mod http_server;
 pub mod packaging;
+pub mod server_registry;

@@ -46,26 +46,64 @@
 //!   passed. An empty provisionable list is the correct state, not a missing feature (`SRV-003`).
 
 mod config;
+pub mod idle;
+pub mod mojang;
 mod paths;
 mod provision;
+pub mod settings;
 pub mod supervisor;
+pub mod terraria;
 mod verify;
 
 pub use config::{
     generate, unverified_mappings, ConfigError, GeneratedConfig, ServerConfigRequest,
     MAX_CONFIG_BYTES, MIN_SECRET_LEN,
 };
+pub use idle::{
+    IdleDecision, IdleShutdownConfig, IdleTracker, DEFAULT_IDLE_TIMEOUT_MINUTES,
+    DEFAULT_STARTUP_GRACE_SECONDS, MAX_IDLE_TIMEOUT_MINUTES, MIN_IDLE_TIMEOUT_MINUTES,
+};
+pub use mojang::{
+    is_allowed_mojang_url, parse_release_manifest, parse_version_server_artifact,
+    verify_and_install_sha1, MojangError, MojangServerArtifact, MojangVersionSummary,
+    MAX_MANIFEST_BYTES, MAX_SERVER_JAR_BYTES, MAX_VERSION_JSON_BYTES, MOJANG_VERSION_MANIFEST_URL,
+};
 pub use paths::{DataPaths, PathError};
 pub use provision::{
-    minecraft_java_acquisition_record, provisionable_with_minecraft_java, AcquisitionRecord,
-    ProvisionError, ProvisionableSet, MINECRAFT_JAVA_OFFICIAL_SHA256,
+    minecraft_java_acquisition_record, provisionable_default, provisionable_with_minecraft_java,
+    terraria_acquisition_record, AcquisitionRecord, ProvisionError, ProvisionableSet,
+    MINECRAFT_JAVA_OFFICIAL_SHA256,
+};
+pub use settings::{
+    is_valid_minecraft_username, patch_minecraft_settings, read_minecraft_settings, read_whitelist,
+    MinecraftSettings, SettingsError, WhitelistEntry, EDITABLE_PROPERTY_KEYS,
+    PROTECTED_PROPERTY_KEYS,
 };
 pub use supervisor::{
-    parse_java_major_version, parse_msmp_player_notification, validate_java_version_output,
-    ConfirmedPresenceSnapshot, ManagedServerError, ManagedServerState, ManagedServerStatusSnapshot,
-    ManagedServerSupervisor, MsmpPlayerNotification, ServerLaunchSpec, CONFIRMED_PRESENCE_LABEL,
-    DEFAULT_MAX_CRASH_RESTARTS, MAX_CONFIRMED_PLAYERS, MAX_LOG_EXCERPT_BYTES,
-    MAX_RETAINED_LOG_LINES, MINECRAFT_JAVA_EULA_MARKER, MINECRAFT_JAVA_PROFILE_ID,
-    MINECRAFT_JAVA_READY_MARKER,
+    is_valid_server_slug, parse_java_major_version, parse_msmp_player_notification, redact_log_ips,
+    validate_java_version_output, ConfirmedPresenceSnapshot, ManagedServerError,
+    ManagedServerState, ManagedServerStatusSnapshot, ManagedServerSupervisor,
+    MsmpPlayerNotification, ServerLaunchSpec, ServerRuntimeKind, CONFIRMED_PRESENCE_LABEL,
+    DEFAULT_MAX_CRASH_RESTARTS, MAX_CONFIRMED_PLAYERS, MAX_CONSOLE_COMMAND_BYTES,
+    MAX_LOG_EXCERPT_BYTES, MAX_RETAINED_LOG_LINES, MINECRAFT_JAVA_EULA_MARKER,
+    MINECRAFT_JAVA_PROFILE_ID, MINECRAFT_JAVA_READY_MARKER,
+};
+pub use terraria::{
+    active_terraria_world_file, build_terraria_official_url, compute_file_sha256,
+    detect_local_terraria_installs, detect_local_terraria_worlds, detect_terraria_worlds_in_dirs,
+    find_pinned_terraria_release, format_terraria_config_path, import_local_terraria_binary,
+    import_terraria_world, is_allowed_terraria_url, is_valid_terraria_world_name,
+    normalize_terraria_config_paths, parse_steam_library_paths, parse_terraria_player_event,
+    patch_terraria_settings, pinned_terraria_releases, read_terraria_banlist, read_terraria_port,
+    read_terraria_settings, rewrite_terraria_port, safe_terraria_world_filename,
+    sync_terraria_world, validate_terraria_zip_entries, verify_and_extract_terraria_zip,
+    write_baseline_terraria_config, TerrariaBanEntry, TerrariaDetectedWorld, TerrariaError,
+    TerrariaImportedWorld, TerrariaInstalledBinary, TerrariaPlayerEvent, TerrariaReleaseEntry,
+    TerrariaSettings, TerrariaSyncDirection, TerrariaSyncOutcome, TerrariaSyncResult,
+    ALLOWED_TERRARIA_LANGUAGES, EDITABLE_TERRARIA_KEYS, MAX_DETECTED_TERRARIA_WORLDS,
+    MAX_TERRARIA_BANLIST_ENTRIES, MAX_TERRARIA_EXE_BYTES, MAX_TERRARIA_WORLD_BYTES,
+    MAX_TERRARIA_ZIP_BYTES, MAX_TERRARIA_ZIP_ENTRIES, PROTECTED_TERRARIA_KEYS,
+    TERRARIA_DEFAULT_PORT, TERRARIA_OFFICIAL_DOWNLOAD_PREFIX, TERRARIA_PROFILE_ID,
+    TERRARIA_READY_MARKER, TERRARIA_STOP_COMMAND,
 };
 pub use verify::{verify, ArtifactSource, Digest, VerifyError};

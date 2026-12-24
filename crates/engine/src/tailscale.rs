@@ -24,25 +24,22 @@
 //!    Peer Tailscale IP addresses are tracked only in a bounded in-memory set (`MAX_TAILSCALE_PEERS_TRACKED`)
 //!    to compute `distinct_sources` and are never written to logs, disk, or error strings.
 
-use std::collections::HashSet;
 use std::fmt;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use gtt_protocol::Protocol;
 use serde::Deserialize;
 
-use crate::lifecycle::{PlayersSeenSnapshot, PublicMappingEndpoint, OBSERVED_TRAFFIC_LABEL};
-use crate::target_policy::ValidatedLocalTargetTable;
-use crate::tcp::{
-    bridge_engine_tcp_streams, DEFAULT_ENGINE_TCP_IO_TIMEOUT, DEFAULT_LOCAL_DIAL_TIMEOUT,
+use crate::lifecycle::{PlayersSeenSnapshot, PublicMappingEndpoint};
+use crate::overlay_forwarder::{
+    OverlayBindMode, OverlayForwarderError, OverlayForwarderMetrics, OverlayTcpForwarder,
 };
+use crate::target_policy::ValidatedLocalTargetTable;
 
 /// Maximum accepted byte length of `tailscale status --json` output (`256 KiB`, `AGENTS.md` §4).
 pub const MAX_TAILSCALE_STATUS_JSON_BYTES: usize = 256 * 1024;
@@ -59,6 +56,14 @@ pub const TAILSCALE_ADMIN_MACHINES_URL: &str = "https://login.tailscale.com/admi
 /// Mandatory security disclosure surfaced when using OS-level Tailscale Node Sharing (`GAME-008`,
 /// `SEC-006`, `ADR-022`).
 pub const TAILSCALE_NODE_SHARE_SECURITY_NOTE: &str = "GTT keeps the Minecraft server bound to 127.0.0.1 and exposes only enabled profile mappings on your Tailscale IP. Because Tailscale node sharing occurs at the OS network interface level, restrict shared-node access to TCP port 25565 in your Tailnet ACLs/Grants if other services on this PC listen on 0.0.0.0.";
+
+/// Format a game- and port-specific Tailscale Node Sharing security disclosure (`ADR-022`,
+/// `ADR-025`).
+pub fn tailscale_security_note_for_port(game_name: &str, tcp_port: u16) -> String {
+    format!(
+        "GTT keeps the {game_name} server bound to 127.0.0.1 and exposes only enabled profile mappings on your Tailscale IP. Because Tailscale node sharing occurs at the OS network interface level, restrict shared-node access to TCP port {tcp_port} in your Tailnet ACLs/Grants if other services on this PC listen on 0.0.0.0."
+    )
+}
 
 /// Returns `true` if `ip` is within the Tailscale CGNAT IPv4 range (`100.64.0.0/10`, RFC 6598).
 pub const fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
@@ -132,6 +137,8 @@ pub struct TailscaleNodeStatus {
     pub tailscale_ipv6: Option<Ipv6Addr>,
     /// Normalized MagicDNS hostname (without trailing dot), e.g. `"host-pc.tailnet.ts.net"`.
     pub dns_name: Option<String>,
+    /// Tailscale node/device identifier (`Self.ID`), used for API v2 device-invites (`ADR-024`).
+    pub node_id: Option<String>,
     /// Machine hostname reported by Tailscale (`Self.HostName`).
     pub host_name: String,
     /// Tailscale Admin Console URL for sharing this node with friends.
@@ -308,6 +315,8 @@ struct RawTailscaleStatus {
 
 #[derive(Deserialize)]
 struct RawTailscaleSelfNode {
+    #[serde(rename = "ID", default)]
+    id: String,
     #[serde(rename = "HostName", default)]
     host_name: String,
     #[serde(rename = "DNSName", default)]
@@ -342,6 +351,7 @@ pub fn parse_tailscale_status_json(raw_json: &str) -> Result<TailscaleNodeStatus
             tailscale_ipv4: None,
             tailscale_ipv6: None,
             dns_name: None,
+            node_id: None,
             host_name: String::new(),
             share_admin_url: TAILSCALE_ADMIN_MACHINES_URL,
             security_note: TAILSCALE_NODE_SHARE_SECURITY_NOTE,
@@ -371,12 +381,20 @@ pub fn parse_tailscale_status_json(raw_json: &str) -> Result<TailscaleNodeStatus
         Some(trimmed_dns.to_owned())
     };
 
+    let trimmed_id = self_node.id.trim();
+    let node_id = if trimmed_id.is_empty() || trimmed_id.len() > 128 {
+        None
+    } else {
+        Some(trimmed_id.to_owned())
+    };
+
     Ok(TailscaleNodeStatus {
         backend_state,
         online: self_node.online,
         tailscale_ipv4,
         tailscale_ipv6,
         dns_name,
+        node_id,
         host_name: self_node.host_name.trim().to_owned(),
         share_admin_url: TAILSCALE_ADMIN_MACHINES_URL,
         security_note: TAILSCALE_NODE_SHARE_SECURITY_NOTE,
@@ -561,12 +579,35 @@ impl TailscaleDetector for CliTailscaleDetector {
     }
 }
 
+/// Generate a copy-pasteable Tailnet ACL snippet restricting `autogroup:shared` strictly to the
+/// given enabled TCP ports on `node_ip` (`ADR-022`, `ADR-024`, `PNL-002`).
+pub fn generate_shared_acl_snippet(node_ip: Ipv4Addr, tcp_ports: &[u16]) -> String {
+    let dst_entries: Vec<String> = if tcp_ports.is_empty() {
+        vec![format!("{node_ip}:25565")]
+    } else {
+        tcp_ports.iter().map(|p| format!("{node_ip}:{p}")).collect()
+    };
+    let snippet = serde_json::json!({
+        "acls": [
+            {
+                "action": "accept",
+                "src": ["autogroup:shared"],
+                "dst": dst_entries
+            }
+        ]
+    });
+    serde_json::to_string_pretty(&snippet).unwrap_or_default()
+}
+
 /// Bind address selection for [`TailscaleNodeShareForwarder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TailscaleBindMode {
     /// Production mode: bind the forwarder listener directly on the host's `100.64.0.0/10`
     /// Tailscale IPv4 address and the mapping's configured port (e.g. `100.x.y.z:25565`).
     TailscaleInterface,
+    /// Production mode with an explicit listen port on the host's `100.64.0.0/10` Tailscale
+    /// interface (e.g. `100.x.y.z:25565` while Radmin listens on `26.x.y.z:25566`).
+    TailscaleInterfacePort(u16),
     /// Integration-test mode: bind the listener on a local loopback IP and port (`127.0.0.1:0` or
     /// a fixed test port) so automated tests can exercise full TCP forwarding on CI runners without
     /// a live Tailscale virtual NIC, while still reporting the validated `100.64.0.0/10` Tailscale
@@ -641,34 +682,13 @@ pub struct TailscaleForwarderMetrics {
     pub bytes_from_local: u64,
 }
 
-#[derive(Debug, Default)]
-struct SharedTailscaleMetrics {
-    active_tcp_flows: u32,
-    distinct_peers: HashSet<IpAddr>,
-    total_connected: u64,
-    total_refused: u64,
-    bytes_to_local: u64,
-    bytes_from_local: u64,
-}
-
 /// Host-local TCP forwarder that binds enabled profile mappings on the host's Tailscale IP and
 /// bridges connections to the loopback game server (`127.0.0.1:25565`, `ADR-022`, `SEC-006`,
-/// `SRV-005`).
+/// `SRV-005`). Delegates to [`OverlayTcpForwarder`].
+#[derive(Debug)]
 pub struct TailscaleNodeShareForwarder {
+    inner: OverlayTcpForwarder,
     endpoints: Vec<TailscaleShareEndpoint>,
-    stop_flag: Arc<AtomicBool>,
-    metrics: Arc<Mutex<SharedTailscaleMetrics>>,
-    accept_threads: Vec<JoinHandle<()>>,
-}
-
-impl fmt::Debug for TailscaleNodeShareForwarder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TailscaleNodeShareForwarder")
-            .field("endpoints", &self.endpoints)
-            .field("stopped", &self.stop_flag.load(Ordering::SeqCst))
-            .field("metrics", &self.metrics())
-            .finish()
-    }
 }
 
 impl TailscaleNodeShareForwarder {
@@ -683,92 +703,45 @@ impl TailscaleNodeShareForwarder {
         max_tcp_flows: u16,
     ) -> Result<Self, TailscaleError> {
         let tailscale_ipv4 = node_status.require_ready_for_node_share()?;
-        let max_flows = u32::from(max_tcp_flows.clamp(1, 4096));
-
-        let enabled_tcp: Vec<_> = target_table
-            .targets()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, m)| m.enabled() && m.protocol() == Protocol::Tcp)
-            .collect();
-
-        if enabled_tcp.is_empty() {
-            return Err(TailscaleError::NoEnabledTcpMappings);
-        }
-
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let metrics = Arc::new(Mutex::new(SharedTailscaleMetrics::default()));
-        let mut endpoints = Vec::with_capacity(enabled_tcp.len());
-        let mut accept_threads = Vec::with_capacity(enabled_tcp.len());
-
-        for (idx, mapping) in enabled_tcp {
-            let local_target_addr = mapping.local_addr();
-            let desired_bind_addr = match bind_mode {
-                TailscaleBindMode::TailscaleInterface => {
-                    SocketAddr::new(IpAddr::V4(tailscale_ipv4), local_target_addr.port())
-                }
-                TailscaleBindMode::LoopbackForTest { bind_ip, bind_port } => {
-                    SocketAddr::new(IpAddr::V4(bind_ip), bind_port)
-                }
-            };
-
-            let listener = TcpListener::bind(desired_bind_addr).map_err(|err| {
-                stop_flag.store(true, Ordering::SeqCst);
-                TailscaleError::ListenerBindFailed {
-                    mapping_key: mapping.mapping_key().to_owned(),
-                    bind_addr: desired_bind_addr,
-                    reason: err.to_string(),
-                }
+        let overlay_mode = match bind_mode {
+            TailscaleBindMode::TailscaleInterface => OverlayBindMode::OverlayInterface,
+            TailscaleBindMode::TailscaleInterfacePort(bind_port) => {
+                OverlayBindMode::OverlayInterfaceWithPort { bind_port }
+            }
+            TailscaleBindMode::LoopbackForTest { bind_ip, bind_port } => {
+                OverlayBindMode::LoopbackForTest { bind_ip, bind_port }
+            }
+        };
+        let inner =
+            OverlayTcpForwarder::start(target_table, tailscale_ipv4, overlay_mode, max_tcp_flows)
+                .map_err(|err| match err {
+                OverlayForwarderError::NoEnabledTcpMappings => TailscaleError::NoEnabledTcpMappings,
+                OverlayForwarderError::ListenerBindFailed {
+                    mapping_key,
+                    bind_addr,
+                    reason,
+                } => TailscaleError::ListenerBindFailed {
+                    mapping_key,
+                    bind_addr,
+                    reason,
+                },
             })?;
 
-            let bound_addr =
-                listener
-                    .local_addr()
-                    .map_err(|err| TailscaleError::ListenerBindFailed {
-                        mapping_key: mapping.mapping_key().to_owned(),
-                        bind_addr: desired_bind_addr,
-                        reason: err.to_string(),
-                    })?;
-
-            let _ = listener.set_nonblocking(true);
-
-            let public_port = match bind_mode {
-                TailscaleBindMode::TailscaleInterface => local_target_addr.port(),
-                TailscaleBindMode::LoopbackForTest { .. } => bound_addr.port(),
-            };
-
-            endpoints.push(TailscaleShareEndpoint {
-                index: mapping
-                    .wire_index()
-                    .unwrap_or_else(|| u16::try_from(idx).unwrap_or(0)),
-                mapping_key: mapping.mapping_key().to_owned(),
-                protocol: Protocol::Tcp,
+        let endpoints = inner
+            .mappings()
+            .iter()
+            .map(|m| TailscaleShareEndpoint {
+                index: m.index,
+                mapping_key: m.mapping_key.clone(),
+                protocol: m.protocol,
                 tailscale_ipv4,
                 dns_name: node_status.dns_name.clone(),
-                public_port,
-                bound_listener_addr: bound_addr,
-            });
+                public_port: m.public_port,
+                bound_listener_addr: m.bound_listener_addr,
+            })
+            .collect();
 
-            let thread_stop = Arc::clone(&stop_flag);
-            let thread_metrics = Arc::clone(&metrics);
-            let handle = thread::spawn(move || {
-                run_tailscale_accept_loop(
-                    listener,
-                    local_target_addr,
-                    max_flows,
-                    thread_stop,
-                    thread_metrics,
-                );
-            });
-            accept_threads.push(handle);
-        }
-
-        Ok(Self {
-            endpoints,
-            stop_flag,
-            metrics,
-            accept_threads,
-        })
+        Ok(Self { inner, endpoints })
     }
 
     /// Borrow the bound Tailscale Node Share endpoints.
@@ -778,128 +751,33 @@ impl TailscaleNodeShareForwarder {
 
     /// Read a snapshot of current forwarder metrics.
     pub fn metrics(&self) -> TailscaleForwarderMetrics {
-        let Ok(guard) = self.metrics.lock() else {
-            return TailscaleForwarderMetrics::default();
-        };
+        let OverlayForwarderMetrics {
+            active_tcp_flows,
+            distinct_sources,
+            total_connected,
+            total_refused,
+            bytes_to_local,
+            bytes_from_local,
+        } = self.inner.metrics();
         TailscaleForwarderMetrics {
-            active_tcp_flows: guard.active_tcp_flows,
-            distinct_sources: u32::try_from(guard.distinct_peers.len()).unwrap_or(u32::MAX),
-            total_connected: guard.total_connected,
-            total_refused: guard.total_refused,
-            bytes_to_local: guard.bytes_to_local,
-            bytes_from_local: guard.bytes_from_local,
+            active_tcp_flows,
+            distinct_sources,
+            total_connected,
+            total_refused,
+            bytes_to_local,
+            bytes_from_local,
         }
     }
 
     /// Build a [`PlayersSeenSnapshot`] from current Tailscale forwarder counters (`FR-012`,
     /// `UX-002`).
     pub fn players_seen_snapshot(&self) -> PlayersSeenSnapshot {
-        let m = self.metrics();
-        PlayersSeenSnapshot {
-            distinct_sources: m.distinct_sources,
-            tcp_flows: m.active_tcp_flows,
-            udp_flows: 0,
-            label: OBSERVED_TRAFFIC_LABEL,
-        }
+        self.inner.players_seen_snapshot()
     }
 
     /// Stop all Tailscale Node Share listener threads cleanly.
     pub fn stop(&mut self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        for ep in &self.endpoints {
-            let _ = TcpStream::connect_timeout(&ep.bound_listener_addr, Duration::from_millis(50));
-        }
-        for handle in self.accept_threads.drain(..) {
-            let _ = handle.join();
-        }
-    }
-}
-
-impl Drop for TailscaleNodeShareForwarder {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn run_tailscale_accept_loop(
-    listener: TcpListener,
-    local_target_addr: SocketAddr,
-    max_flows: u32,
-    stop_flag: Arc<AtomicBool>,
-    metrics: Arc<Mutex<SharedTailscaleMetrics>>,
-) {
-    while !stop_flag.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((guest_stream, peer_addr)) => {
-                if stop_flag.load(Ordering::SeqCst) {
-                    let _ = guest_stream.shutdown(Shutdown::Both);
-                    break;
-                }
-
-                let mut allow = false;
-                if let Ok(mut guard) = metrics.lock() {
-                    if guard.active_tcp_flows < max_flows {
-                        guard.active_tcp_flows = guard.active_tcp_flows.saturating_add(1);
-                        allow = true;
-                    } else {
-                        guard.total_refused = guard.total_refused.saturating_add(1);
-                    }
-                }
-
-                if !allow {
-                    let _ = guest_stream.shutdown(Shutdown::Both);
-                    continue;
-                }
-
-                let worker_metrics = Arc::clone(&metrics);
-                let peer_ip = peer_addr.ip();
-                thread::spawn(move || {
-                    let _ = guest_stream.set_nonblocking(false);
-                    let _ = guest_stream.set_read_timeout(Some(DEFAULT_ENGINE_TCP_IO_TIMEOUT));
-                    let _ = guest_stream.set_write_timeout(Some(DEFAULT_ENGINE_TCP_IO_TIMEOUT));
-
-                    let local_stream = match TcpStream::connect_timeout(
-                        &local_target_addr,
-                        DEFAULT_LOCAL_DIAL_TIMEOUT,
-                    ) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            let _ = guest_stream.shutdown(Shutdown::Both);
-                            if let Ok(mut guard) = worker_metrics.lock() {
-                                guard.active_tcp_flows = guard.active_tcp_flows.saturating_sub(1);
-                                guard.total_refused = guard.total_refused.saturating_add(1);
-                            }
-                            return;
-                        }
-                    };
-
-                    let _ = local_stream.set_read_timeout(Some(DEFAULT_ENGINE_TCP_IO_TIMEOUT));
-                    let _ = local_stream.set_write_timeout(Some(DEFAULT_ENGINE_TCP_IO_TIMEOUT));
-
-                    if let Ok(mut guard) = worker_metrics.lock() {
-                        guard.total_connected = guard.total_connected.saturating_add(1);
-                        if guard.distinct_peers.len() < MAX_TAILSCALE_PEERS_TRACKED {
-                            guard.distinct_peers.insert(peer_ip);
-                        }
-                    }
-
-                    let (to_local, from_local) =
-                        bridge_engine_tcp_streams(guest_stream, local_stream).unwrap_or((0, 0));
-
-                    if let Ok(mut guard) = worker_metrics.lock() {
-                        guard.active_tcp_flows = guard.active_tcp_flows.saturating_sub(1);
-                        guard.bytes_to_local = guard.bytes_to_local.saturating_add(to_local);
-                        guard.bytes_from_local = guard.bytes_from_local.saturating_add(from_local);
-                    }
-                });
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                thread::sleep(Duration::from_millis(20));
-            }
-        }
+        self.inner.stop();
     }
 }
 
@@ -990,13 +868,21 @@ mod tests {
         let non_cgnat = r#"{
             "BackendState": "Running",
             "Self": {
+                "ID": "n987654321",
                 "HostName": "pc",
                 "Online": true,
                 "TailscaleIPs": ["192.168.1.50"]
             }
         }"#;
-        let res =
-            parse_tailscale_status_json(non_cgnat).and_then(|s| s.require_ready_for_node_share());
+        let parsed = parse_tailscale_status_json(non_cgnat);
+        if let Ok(ref s) = parsed {
+            assert_eq!(s.node_id.as_deref(), Some("n987654321"));
+        }
+        let res = parsed.and_then(|s| s.require_ready_for_node_share());
         assert_eq!(res, Err(TailscaleError::MissingTailscaleIpv4));
+
+        let acl = generate_shared_acl_snippet(Ipv4Addr::new(100, 70, 1, 2), &[25565]);
+        assert!(acl.contains("autogroup:shared"));
+        assert!(acl.contains("100.70.1.2:25565"));
     }
 }

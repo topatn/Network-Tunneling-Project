@@ -89,13 +89,14 @@ jobs:
         run: python scripts/audit_traceability.py
 
   contrast:
-    name: Design token contrast & Desktop UI tests (T-080, T-082, T-083, T-084, T-085, T-086, T-088)
+    name: Design token contrast, Desktop UI & Shared Panel UI tests (T-080..T-088, T-134, T-135)
     # Added 2026-10-17 with scripts/check_contrast.py. Recomputes the DESIGN.md
     # section 3 table from the tokens in section 2, so an edited token or an
     # overstated ratio fails the build instead of rotting in the document.
-    # Extended 2026-11-04/05 to run Desktop UI shell, game selection/local config,
+    # Extended 2026-11-04/05 and 2026-12-18 to run Desktop UI shell, game selection/local config,
     # three-layer tunnel dashboard, invitation sharing, error/troubleshooter,
-    # keyboard-only accessibility, and managed server screen test suites.
+    # keyboard-only accessibility, managed server screen, shared hosting desktop UI, and
+    # zero-dependency shared web panel UI test suites.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -118,6 +119,10 @@ jobs:
         run: node apps/desktop/tests/accessibility_test.js
       - name: Run Managed Server Screens and 4th Indicator tests (T-088)
         run: node apps/desktop/tests/managed_server_screens_test.js
+      - name: Run Shared Hosting Desktop UI tests (T-134)
+        run: node apps/desktop/tests/shared_hosting_ui_test.js
+      - name: Run Shared Web Panel UI and Security tests (T-135)
+        run: node apps/panel/tests/panel_ui_test.js
 
   game-compat:
     name: Game compatibility L0/L1 automation & Server Manager (T-090, T-035, T-076)
@@ -412,6 +417,10 @@ jobs:
           key: engine-bridge-${{ hashFiles('**/Cargo.lock') }}
       - name: Run Client-Side Tunnel Session & Engine Integration Verification
         run: python scripts/verify_engine_bridge.py
+      - name: Build gtt-desktop and run live Desktop-to-Panel E2E Test (ADR-024)
+        run: |
+          cargo build -p gtt-desktop --bin gtt-desktop
+          node apps/panel/tests/e2e_desktop_panel_test.js
 
   dependency-scan:
     name: Dependency scan (SEC-017)
@@ -499,7 +508,9 @@ jobs:
 
       - name: Confirm the schema the tests will run against
         # A test failure is hard to read if the schema behind it is not what was expected.
-        # These counts are the measured baseline from schema.md.
+        # Baseline: migration 1 measured at 12/35/57 on PG 16/17; migrations 2 (admin_identity:
+        # +2 tables, +6 indexes, +5 constraints) and 3 (shared_web_panel: +5 tables, +14 indexes,
+        # +39 constraints) computed from DDL pending live CI confirmation -> 19/55/101.
         run: |
           set -euo pipefail
           NS="connamespace = 'public'::regnamespace"
@@ -510,18 +521,20 @@ jobs:
           i=$(psql -v ON_ERROR_STOP=1 -tAc "select count(*) $CAT and c.relkind = 'i'")
           k=$(psql -v ON_ERROR_STOP=1 -tAc "select count(*) $CON")
           echo "tables=$t indexes=$i constraints=$k"
-          [ "$t" = "12" ] && [ "$i" = "35" ] && [ "$k" = "57" ] || {
-            echo "schema does not match the measured baseline; the tests would be testing something else"
+          [ "$t" = "19" ] && [ "$i" = "55" ] && [ "$k" = "101" ] || {
+            echo "schema does not match the expected 3-migration baseline (19/55/101); the tests would be testing something else"
             exit 1
           }
 
-      - name: Invariant and isolation tests
+      - name: Invariant, isolation, and shared-panel DB tests
         # Output is teed to a file so the next step can inspect what actually happened.
         # `pipefail` is essential: without it a `cargo test` failure inside the pipe would be
         # masked by tee's exit status, which is precisely how a broken job could look green.
         run: |
           set -euo pipefail
-          cargo test -p gtt-control-plane --test invariants_db -- --nocapture 2>&1 | tee dbtest.log
+          : > dbtest.log
+          cargo test -p gtt-control-plane --test invariants_db -- --nocapture 2>&1 | tee -a dbtest.log
+          cargo test -p gtt-control-plane --test panel_db_integration -- --nocapture 2>&1 | tee -a dbtest.log
 
       - name: Prove the database tests actually ran
         # **A skipped test is not a passing test**, and this job has already been green once
@@ -542,11 +555,11 @@ jobs:
             exit 1
           fi
 
-          passed=$(sed -n 's/.*test result: ok\. \([0-9]*\) passed.*/\1/p' dbtest.log | tail -1)
-          failed=$(sed -n 's/.*; \([0-9]*\) failed.*/\1/p' dbtest.log | tail -1)
+          passed=$(sed -n 's/.*test result: ok\. \([0-9]*\) passed.*/\1/p' dbtest.log | awk '{s+=$1} END {print s+0}')
+          failed=$(sed -n 's/.*; \([0-9]*\) failed.*/\1/p' dbtest.log | awk '{s+=$1} END {print s+0}')
           echo "reported: ${passed:-?} passed, ${failed:-?} failed"
-          if [ "${passed:-0}" -lt 8 ]; then
-            echo "expected at least 8 database tests to pass; got ${passed:-0}"
+          if [ "${passed:-0}" -lt 12 ]; then
+            echo "expected at least 12 database tests to pass across invariants_db + panel_db_integration; got ${passed:-0}"
             exit 1
           fi
           if [ "${failed:-0}" != "0" ]; then
@@ -650,10 +663,9 @@ jobs:
         # The .down.sql files exist for local and test teardown (schema.md rule 4: a
         # deployed system rolls back with a compensating forward migration, never a
         # revert). Left untested they rot, and a down file that cannot run is worse
-        # than none. Verified locally on 2026-10-18 by applying up, then down, then up
-        # again: 12 tables -> 0 -> 12, zero errors on PostgreSQL 16.10.
+        # than none. Revert all three applied migrations in reverse order.
         run: |
-          sqlx migrate revert
+          for _ in 1 2 3; do sqlx migrate revert; done
           # `_sqlx%` is sqlx's own bookkeeping table. It survives a revert (the ROW is
           # removed, the table is not), so a bare count would be 1, not 0. Excluding it is
           # what makes this assert about the schema rather than about the tool.
@@ -704,13 +716,16 @@ jobs:
           CAT="from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and $NOTSQLX"
           CON="from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_namespace n on n.oid = k.connamespace where n.nspname = 'public' and $NOTSQLX"
 
-          check "tables"             "$(q "select count(*) $CAT and c.relkind = 'r'")" 12
-          check "indexes"            "$(q "select count(*) $CAT and c.relkind = 'i'")" 35
-          check "foreign keys"       "$(q "select count(*) $CON and k.contype = 'f'")" 13
-          check "check constraints"  "$(q "select count(*) $CON and k.contype = 'c'")" 23
-          check "unique constraints" "$(q "select count(*) $CON and k.contype = 'u'")" 9
-          check "primary keys"       "$(q "select count(*) $CON and k.contype = 'p'")" 12
-          check "constraints total"  "$(q "select count(*) $CON")" 57
+          # Migration 1 baseline measured on PG 16.10/17.6 (12/35/13/23/9/12/57);
+          # migrations 2 (+2/+6/+1/+0/+2/+2/+5) and 3 (+5/+14/+11/+20/+3/+5/+39)
+          # deltas computed from DDL pending live CI confirmation.
+          check "tables"             "$(q "select count(*) $CAT and c.relkind = 'r'")" 19
+          check "indexes"            "$(q "select count(*) $CAT and c.relkind = 'i'")" 55
+          check "foreign keys"       "$(q "select count(*) $CON and k.contype = 'f'")" 25
+          check "check constraints"  "$(q "select count(*) $CON and k.contype = 'c'")" 43
+          check "unique constraints" "$(q "select count(*) $CON and k.contype = 'u'")" 14
+          check "primary keys"       "$(q "select count(*) $CON and k.contype = 'p'")" 19
+          check "constraints total"  "$(q "select count(*) $CON")" 101
 
           echo "  info audit_events has no foreign keys (INV-5): $(q "select count(*) from pg_constraint where contype = 'f' and conrelid = 'audit_events'::regclass")"
           check "PRIV-006 email columns" "$(q "select count(*) from information_schema.columns where table_schema = 'public' and column_name like '%email%'")" 0

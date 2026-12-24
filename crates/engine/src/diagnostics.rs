@@ -173,6 +173,7 @@ impl DiagnosticsBundle {
         let mode_str = match connectivity_mode {
             SessionConnectivityMode::GttRelay => "gtt_relay".to_owned(),
             SessionConnectivityMode::TailscaleNodeShare => "tailscale_node_share".to_owned(),
+            SessionConnectivityMode::RadminVpnAssisted => "radmin_vpn_assisted".to_owned(),
         };
 
         let public_mappings = snapshot
@@ -384,8 +385,18 @@ fn redact_single_token(tok: &str) -> String {
                     '"' | '\'' | ',' | ';' | '(' | ')' | '{' | '}' | '<' | '>'
                 )
             });
-            if clean_rhs.starts_with("gtt_inv_") {
+            if clean_rhs.starts_with("gtt_inv_")
+                || clean_rhs.starts_with("gtt_sinv_")
+                || clean_rhs.starts_with("https://login.tailscale.com/admin/invite/")
+            {
                 return format!("{lhs}{sep}{REDACTED_INVITATION_MARKER}");
+            }
+            if clean_rhs.starts_with("gtt_ha_")
+                || clean_rhs.starts_with("gtt_rt_")
+                || clean_rhs.starts_with("gtt_ui_")
+                || clean_rhs.starts_with("tskey-api-")
+            {
+                return format!("{lhs}{sep}{REDACTED_TOKEN_MARKER}");
             }
             if looks_like_jws(clean_rhs) {
                 return format!("{lhs}{sep}{REDACTED_TOKEN_MARKER}");
@@ -419,8 +430,18 @@ fn redact_value_atom(atom: &str) -> String {
         return atom.to_owned();
     }
 
-    if trimmed.starts_with("gtt_inv_") {
+    if trimmed.starts_with("gtt_inv_")
+        || trimmed.starts_with("gtt_sinv_")
+        || trimmed.starts_with("https://login.tailscale.com/admin/invite/")
+    {
         return REDACTED_INVITATION_MARKER.to_owned();
+    }
+    if trimmed.starts_with("gtt_ha_")
+        || trimmed.starts_with("gtt_rt_")
+        || trimmed.starts_with("gtt_ui_")
+        || trimmed.starts_with("tskey-api-")
+    {
+        return REDACTED_TOKEN_MARKER.to_owned();
     }
     if looks_like_jws(trimmed) {
         return REDACTED_TOKEN_MARKER.to_owned();

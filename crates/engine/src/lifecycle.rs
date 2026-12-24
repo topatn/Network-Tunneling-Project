@@ -28,6 +28,10 @@ use crate::api_client::{
 };
 use crate::diagnostics::DiagnosticsBundle;
 use crate::probe::{probe_local_targets, LocalProbeResult};
+use crate::radmin::{
+    RadminBindMode, RadminDetector, RadminError, RadminForwarder, RadminNodeStatus,
+    RadminShareEndpoint,
+};
 use crate::session::EngineTunnelSession;
 use crate::tailscale::{
     TailscaleBindMode, TailscaleDetector, TailscaleError, TailscaleNodeShareForwarder,
@@ -193,6 +197,9 @@ pub enum SessionConnectivityMode {
     /// (`100.64.0.0/10`) for Tailscale Node Sharing (`ADR-022`). Runs purely locally in
     /// `gtt-engine` without requiring a `gtt-control-plane` allocation.
     TailscaleNodeShare,
+    /// Free tier (Windows-only): expose enabled TCP mappings on the host's Radmin VPN adapter
+    /// (`26.0.0.0/8`) in assisted manual mode (`ADR-024`, `PNL-003`).
+    RadminVpnAssisted,
 }
 
 /// Lifecycle controller coordinating local target configuration (`T-071`), reachability probes
@@ -218,6 +225,8 @@ pub struct EngineLifecycle {
     server_supervisor: Option<ManagedServerSupervisor>,
     tailscale_status: Option<TailscaleNodeStatus>,
     tailscale_forwarder: Option<TailscaleNodeShareForwarder>,
+    radmin_status: Option<RadminNodeStatus>,
+    radmin_forwarder: Option<RadminForwarder>,
     events: VecDeque<EngineEvent>,
 }
 
@@ -261,6 +270,8 @@ impl EngineLifecycle {
             server_supervisor: None,
             tailscale_status: None,
             tailscale_forwarder: None,
+            radmin_status: None,
+            radmin_forwarder: None,
             events: VecDeque::new(),
         })
     }
@@ -283,6 +294,19 @@ impl EngineLifecycle {
             .unwrap_or(&[])
     }
 
+    /// Latest detected local Radmin VPN adapter status, if queried (`ADR-024`).
+    pub fn radmin_status(&self) -> Option<&RadminNodeStatus> {
+        self.radmin_status.as_ref()
+    }
+
+    /// Active Radmin VPN endpoints, if started in `RadminVpnAssisted` mode (`ADR-024`).
+    pub fn radmin_share_endpoints(&self) -> &[RadminShareEndpoint] {
+        self.radmin_forwarder
+            .as_ref()
+            .map(|f| f.endpoints())
+            .unwrap_or(&[])
+    }
+
     /// Attach a host-local [`ManagedServerSupervisor`] to this engine lifecycle (`T-076`,
     /// `SRV-005`, `SRV-006`, `SRV-007`).
     pub fn attach_server_supervisor(&mut self, supervisor: ManagedServerSupervisor) {
@@ -294,6 +318,11 @@ impl EngineLifecycle {
     /// Borrow the attached [`ManagedServerSupervisor`], if any.
     pub fn server_supervisor(&self) -> Option<&ManagedServerSupervisor> {
         self.server_supervisor.as_ref()
+    }
+
+    /// Mutably borrow the attached host-local [`ManagedServerSupervisor`].
+    pub fn server_supervisor_mut(&mut self) -> Option<&mut ManagedServerSupervisor> {
+        self.server_supervisor.as_mut()
     }
 
     /// Take the attached [`ManagedServerSupervisor`], if any.
@@ -347,13 +376,63 @@ impl EngineLifecycle {
         &self.confirmed_presence
     }
 
+    /// Whether the Tailscale Node Share forwarder is currently listening.
+    pub fn is_tailscale_forwarder_active(&self) -> bool {
+        self.tailscale_forwarder.is_some()
+    }
+
+    /// Whether the Radmin VPN forwarder is currently listening.
+    pub fn is_radmin_forwarder_active(&self) -> bool {
+        self.radmin_forwarder.is_some()
+    }
+
+    fn combined_overlay_players_seen(&self) -> Option<PlayersSeenSnapshot> {
+        let ts = self
+            .tailscale_forwarder
+            .as_ref()
+            .map(TailscaleNodeShareForwarder::players_seen_snapshot);
+        let rad = self
+            .radmin_forwarder
+            .as_ref()
+            .map(RadminForwarder::players_seen_snapshot);
+        match (ts, rad) {
+            (Some(a), Some(b)) => Some(PlayersSeenSnapshot {
+                distinct_sources: a.distinct_sources.saturating_add(b.distinct_sources),
+                tcp_flows: a.tcp_flows.saturating_add(b.tcp_flows),
+                udp_flows: a.udp_flows.saturating_add(b.udp_flows),
+                label: OBSERVED_TRAFFIC_LABEL,
+            }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    fn rebuild_overlay_public_endpoints(&mut self) {
+        let mut combined = Vec::new();
+        if let Some(fwd) = &self.tailscale_forwarder {
+            combined.extend(
+                fwd.endpoints()
+                    .iter()
+                    .map(TailscaleShareEndpoint::to_public_mapping_endpoint),
+            );
+        }
+        if let Some(fwd) = &self.radmin_forwarder {
+            combined.extend(
+                fwd.endpoints()
+                    .iter()
+                    .map(RadminShareEndpoint::to_public_mapping_endpoint),
+            );
+        }
+        self.public_endpoints = combined;
+    }
+
     /// Return the current five-source status snapshot (`contracts.md` §13 `get_status`,
     /// `architecture.md` §12, `FR-010`, `UX-002`, `SRV-006`, `SRV-011`).
     pub fn get_status(&self) -> EngineStatusSnapshot {
-        let players_seen = match &self.tailscale_forwarder {
-            Some(fwd) => fwd.players_seen_snapshot(),
-            None => self.players_seen.clone(),
-        };
+        let players_seen = self
+            .combined_overlay_players_seen()
+            .unwrap_or_else(|| self.players_seen.clone());
         EngineStatusSnapshot {
             tunnel_id: self.tunnel_id.clone(),
             allocation_id: self.allocation_id.clone(),
@@ -422,10 +501,17 @@ impl EngineLifecycle {
             return Err(err);
         }
 
+        // Replace any prior Tailscale forwarder cleanly so rebinding to a new port succeeds,
+        // while keeping any active Radmin VPN forwarder running concurrently.
+        if let Some(mut prior) = self.tailscale_forwarder.take() {
+            prior.stop();
+        }
+
         let forwarder =
             match TailscaleNodeShareForwarder::start(&self.target_table, &status, bind_mode, 64) {
                 Ok(fwd) => fwd,
                 Err(err) => {
+                    self.rebuild_overlay_public_endpoints();
                     self.push_event(EngineEvent::EngineError {
                         code: err.code().to_owned(),
                         message: err.to_string(),
@@ -433,23 +519,6 @@ impl EngineLifecycle {
                     return Err(err);
                 }
             };
-
-        let connecting = self
-            .session
-            .start()
-            .map_err(|e| TailscaleError::InvalidSessionState {
-                reason: e.to_string(),
-            })?;
-        self.push_event(EngineEvent::TunnelStatusChanged {
-            state: connecting,
-            reason: "tailscale_node_share_starting".to_owned(),
-        });
-
-        let _ = self.session.on_quic_established().map_err(|e| {
-            TailscaleError::InvalidSessionState {
-                reason: e.to_string(),
-            }
-        })?;
 
         let endpoints = forwarder.endpoints().to_vec();
         let ack_mappings: Vec<HelloAckMapping> = endpoints
@@ -464,24 +533,44 @@ impl EngineLifecycle {
 
         self.target_table.bind_hello_ack_mappings(&ack_mappings);
 
-        let active = self
-            .session
-            .on_hello_ack(
-                HelloAckMessage {
-                    session_id: "00000000-0000-4000-8000-000000000000".to_owned(),
-                    heartbeat_interval_ms: 5_000,
-                    idle_timeout_ms: 15_000,
-                    limits: SessionLimits {
-                        max_tcp_flows: 64,
-                        max_udp_flows: 64,
-                    },
-                    mappings: ack_mappings,
-                },
-                0,
-            )
-            .map_err(|e| TailscaleError::InvalidSessionState {
-                reason: e.to_string(),
+        let active = if self.session.state() == EngineSessionState::Active {
+            EngineSessionState::Active
+        } else {
+            let connecting =
+                self.session
+                    .start()
+                    .map_err(|e| TailscaleError::InvalidSessionState {
+                        reason: e.to_string(),
+                    })?;
+            self.push_event(EngineEvent::TunnelStatusChanged {
+                state: connecting,
+                reason: "tailscale_node_share_starting".to_owned(),
+            });
+
+            let _ = self.session.on_quic_established().map_err(|e| {
+                TailscaleError::InvalidSessionState {
+                    reason: e.to_string(),
+                }
             })?;
+
+            self.session
+                .on_hello_ack(
+                    HelloAckMessage {
+                        session_id: "00000000-0000-4000-8000-000000000000".to_owned(),
+                        heartbeat_interval_ms: 5_000,
+                        idle_timeout_ms: 15_000,
+                        limits: SessionLimits {
+                            max_tcp_flows: 64,
+                            max_udp_flows: 64,
+                        },
+                        mappings: ack_mappings,
+                    },
+                    0,
+                )
+                .map_err(|e| TailscaleError::InvalidSessionState {
+                    reason: e.to_string(),
+                })?
+        };
 
         self.connectivity_mode = SessionConnectivityMode::TailscaleNodeShare;
         self.tunnel_id = None;
@@ -489,11 +578,8 @@ impl EngineLifecycle {
         self.relay_host = status.tailscale_ipv4.map(|ip| ip.to_string());
         self.relay_tunnel_port = None;
         self.allocation_token = None;
-        self.public_endpoints = endpoints
-            .iter()
-            .map(TailscaleShareEndpoint::to_public_mapping_endpoint)
-            .collect();
         self.tailscale_forwarder = Some(forwarder);
+        self.rebuild_overlay_public_endpoints();
 
         self.push_event(EngineEvent::TunnelStatusChanged {
             state: active,
@@ -503,6 +589,33 @@ impl EngineLifecycle {
         Ok(endpoints)
     }
 
+    /// Stop only the Tailscale forwarder, leaving any active Radmin forwarder running.
+    /// Returns `true` if a Tailscale forwarder was stopped.
+    pub fn stop_tailscale_forwarder(&mut self) -> bool {
+        let Some(mut fwd) = self.tailscale_forwarder.take() else {
+            return false;
+        };
+        fwd.stop();
+        self.rebuild_overlay_public_endpoints();
+        if self.radmin_forwarder.is_some() {
+            self.connectivity_mode = SessionConnectivityMode::RadminVpnAssisted;
+            self.relay_host = self
+                .radmin_forwarder
+                .as_ref()
+                .and_then(|f| f.endpoints().first())
+                .map(|e| e.radmin_ipv4.to_string());
+        } else if self.session.state() == EngineSessionState::Active {
+            if let Ok(stopped) = self.session.stop() {
+                self.players_seen = PlayersSeenSnapshot::default();
+                self.push_event(EngineEvent::TunnelStatusChanged {
+                    state: stopped,
+                    reason: "tailscale_forwarder_stopped".to_owned(),
+                });
+            }
+        }
+        true
+    }
+
     /// Poll the active Tailscale Node Share forwarder for observed peer traffic and emit
     /// [`EngineEvent::PlayersSeen`] when counters change (`ADR-022`, `FR-012`, `UX-002`).
     pub fn poll_tailscale_players_seen(&mut self) -> PlayersSeenSnapshot {
@@ -510,6 +623,166 @@ impl EngineLifecycle {
             return self.players_seen.clone();
         };
         let next = fwd.players_seen_snapshot();
+        if next != self.players_seen {
+            self.players_seen = next.clone();
+            self.push_event(EngineEvent::PlayersSeen(next.clone()));
+        }
+        next
+    }
+
+    /// Detect the host's local Radmin VPN adapter status (`ADR-024`, `E-21`).
+    pub fn detect_radmin<D: RadminDetector>(
+        &mut self,
+        detector: &D,
+    ) -> Result<RadminNodeStatus, RadminError> {
+        let status = detector.query_status()?;
+        self.radmin_status = Some(status.clone());
+        Ok(status)
+    }
+
+    /// Start a Radmin VPN assisted session on the host's `26.0.0.0/8` adapter (`ADR-024`).
+    pub fn start_via_radmin<D: RadminDetector>(
+        &mut self,
+        detector: &D,
+    ) -> Result<Vec<RadminShareEndpoint>, RadminError> {
+        self.start_via_radmin_with_bind_mode(detector, RadminBindMode::OverlayInterface)
+    }
+
+    /// Start a Radmin VPN assisted session with an explicit [`RadminBindMode`].
+    pub fn start_via_radmin_with_bind_mode<D: RadminDetector>(
+        &mut self,
+        detector: &D,
+        bind_mode: RadminBindMode,
+    ) -> Result<Vec<RadminShareEndpoint>, RadminError> {
+        let status = self.detect_radmin(detector)?;
+        if let Err(err) = status.require_ready() {
+            self.push_event(EngineEvent::EngineError {
+                code: err.code().to_owned(),
+                message: err.to_string(),
+            });
+            return Err(err);
+        }
+
+        // Replace any prior Radmin forwarder cleanly so rebinding to a new port succeeds,
+        // while keeping any active Tailscale forwarder running concurrently.
+        if let Some(mut prior) = self.radmin_forwarder.take() {
+            prior.stop();
+        }
+
+        let forwarder = match RadminForwarder::start(&self.target_table, &status, bind_mode, 64) {
+            Ok(fwd) => fwd,
+            Err(err) => {
+                self.rebuild_overlay_public_endpoints();
+                self.push_event(EngineEvent::EngineError {
+                    code: err.code().to_owned(),
+                    message: err.to_string(),
+                });
+                return Err(err);
+            }
+        };
+
+        let endpoints = forwarder.endpoints().to_vec();
+        let ack_mappings: Vec<HelloAckMapping> = endpoints
+            .iter()
+            .map(|ep| HelloAckMapping {
+                index: ep.index,
+                mapping_key: ep.mapping_key.clone(),
+                protocol: ep.protocol,
+                public_port: ep.public_port,
+            })
+            .collect();
+        self.target_table.bind_hello_ack_mappings(&ack_mappings);
+
+        let active = if self.session.state() == EngineSessionState::Active {
+            EngineSessionState::Active
+        } else {
+            let connecting =
+                self.session
+                    .start()
+                    .map_err(|e| RadminError::InvalidSessionState {
+                        reason: e.to_string(),
+                    })?;
+            self.push_event(EngineEvent::TunnelStatusChanged {
+                state: connecting,
+                reason: "radmin_vpn_starting".to_owned(),
+            });
+
+            let _ = self.session.on_quic_established().map_err(|e| {
+                RadminError::InvalidSessionState {
+                    reason: e.to_string(),
+                }
+            })?;
+
+            self.session
+                .on_hello_ack(
+                    HelloAckMessage {
+                        session_id: "00000000-0000-4000-8000-000000000000".to_owned(),
+                        heartbeat_interval_ms: 5_000,
+                        idle_timeout_ms: 15_000,
+                        limits: SessionLimits {
+                            max_tcp_flows: 64,
+                            max_udp_flows: 64,
+                        },
+                        mappings: ack_mappings,
+                    },
+                    0,
+                )
+                .map_err(|e| RadminError::InvalidSessionState {
+                    reason: e.to_string(),
+                })?
+        };
+
+        if self.tailscale_forwarder.is_none() {
+            self.connectivity_mode = SessionConnectivityMode::RadminVpnAssisted;
+            self.relay_host = status.radmin_ipv4.map(|ip| ip.to_string());
+        }
+        self.tunnel_id = None;
+        self.allocation_id = None;
+        self.relay_tunnel_port = None;
+        self.allocation_token = None;
+        self.radmin_forwarder = Some(forwarder);
+        self.rebuild_overlay_public_endpoints();
+
+        self.push_event(EngineEvent::TunnelStatusChanged {
+            state: active,
+            reason: "radmin_vpn_active".to_owned(),
+        });
+
+        Ok(endpoints)
+    }
+
+    /// Stop only the Radmin VPN forwarder, leaving any active Tailscale forwarder running.
+    /// Returns `true` if a Radmin forwarder was stopped.
+    pub fn stop_radmin_forwarder(&mut self) -> bool {
+        let Some(mut fwd) = self.radmin_forwarder.take() else {
+            return false;
+        };
+        fwd.stop();
+        self.rebuild_overlay_public_endpoints();
+        if self.tailscale_forwarder.is_some() {
+            self.connectivity_mode = SessionConnectivityMode::TailscaleNodeShare;
+            self.relay_host = self
+                .tailscale_forwarder
+                .as_ref()
+                .and_then(|f| f.endpoints().first())
+                .map(|e| e.tailscale_ipv4.to_string());
+        } else if self.session.state() == EngineSessionState::Active {
+            if let Ok(stopped) = self.session.stop() {
+                self.players_seen = PlayersSeenSnapshot::default();
+                self.push_event(EngineEvent::TunnelStatusChanged {
+                    state: stopped,
+                    reason: "radmin_forwarder_stopped".to_owned(),
+                });
+            }
+        }
+        true
+    }
+
+    /// Poll all active overlay forwarders (Tailscale and/or Radmin) for observed peer traffic.
+    pub fn poll_overlay_players_seen(&mut self) -> PlayersSeenSnapshot {
+        let Some(next) = self.combined_overlay_players_seen() else {
+            return self.players_seen.clone();
+        };
         if next != self.players_seen {
             self.players_seen = next.clone();
             self.push_event(EngineEvent::PlayersSeen(next.clone()));
@@ -564,6 +837,9 @@ impl EngineLifecycle {
             .map_err(|e| format!("failed to start tunnel session: {e}"))?;
 
         if let Some(mut fwd) = self.tailscale_forwarder.take() {
+            fwd.stop();
+        }
+        if let Some(mut fwd) = self.radmin_forwarder.take() {
             fwd.stop();
         }
         self.connectivity_mode = SessionConnectivityMode::GttRelay;
@@ -823,6 +1099,9 @@ impl EngineLifecycle {
     /// frame to send to the relay.
     pub fn stop(&mut self, reason: &str) -> Result<Vec<u8>, String> {
         if let Some(mut fwd) = self.tailscale_forwarder.take() {
+            fwd.stop();
+        }
+        if let Some(mut fwd) = self.radmin_forwarder.take() {
             fwd.stop();
         }
 

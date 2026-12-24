@@ -18,12 +18,84 @@ pub const MAX_HTTP_PAYLOAD_BYTES: usize = 1024 * 1024;
 /// Parsed HTTP request structure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHttpRequest {
-    /// HTTP method (e.g. `"GET"`, `"POST"`, `"HEAD"`).
+    /// HTTP method (e.g. `"GET"`, `"POST"`, `"DELETE"`, `"HEAD"`).
     pub method: String,
     /// Target path (e.g. `"/api/engine/status"`).
     pub path: String,
+    /// Optional `Origin` header value (for strict loopback CORS checks, `PNL-008`).
+    pub origin: Option<String>,
+    /// Optional `X-GTT-Session` header value (per-launch CSRF guard, `PNL-008`).
+    pub session_token: Option<String>,
     /// Parsed request body bytes.
     pub body: Vec<u8>,
+}
+
+/// Prefix for per-launch desktop loopback session tokens (`PNL-008`).
+pub const UI_SESSION_TOKEN_PREFIX: &str = "gtt_ui_";
+
+/// Generate a 256-bit random per-launch loopback session token (`gtt_ui_...`).
+pub fn generate_session_token() -> String {
+    let mut entropy = [0u8; 32];
+    let u1 = uuid::Uuid::new_v4();
+    let u2 = uuid::Uuid::new_v4();
+    for (idx, &b) in u1.as_bytes().iter().enumerate() {
+        if let Some(slot) = entropy.get_mut(idx) {
+            *slot = b;
+        }
+    }
+    for (idx, &b) in u2.as_bytes().iter().enumerate() {
+        if let Some(slot) = entropy.get_mut(idx.saturating_add(16)) {
+            *slot = b;
+        }
+    }
+    format!(
+        "{UI_SESSION_TOKEN_PREFIX}{}",
+        gtt_protocol::base64url_encode(&entropy)
+    )
+}
+
+/// Parse a header value case-insensitively (bounded to 512 chars).
+pub fn parse_header_value(headers_text: &str, target_name: &str) -> Option<String> {
+    for line in headers_text.lines().skip(1) {
+        let trimmed = line.trim();
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.trim().eq_ignore_ascii_case(target_name) {
+                let v = val.trim();
+                if !v.is_empty() && v.len() <= 512 && !v.chars().any(char::is_control) {
+                    return Some(v.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Return `true` only when `origin` is absent (same-origin/CLI caller) or exactly matches
+/// `http://127.0.0.1:<port>`, `http://localhost:<port>`, or `http://[::1]:<port>` (`PNL-008`).
+pub fn is_allowed_loopback_origin(origin: Option<&str>, bound_port: u16) -> bool {
+    let Some(raw) = origin else {
+        return true;
+    };
+    raw == format!("http://127.0.0.1:{bound_port}")
+        || raw == format!("http://localhost:{bound_port}")
+        || raw == format!("http://[::1]:{bound_port}")
+}
+
+/// Constant-time check of `X-GTT-Session` against the server's per-launch token (`PNL-008`).
+pub fn verify_session_token(provided: Option<&str>, expected: &str) -> bool {
+    let Some(raw) = provided else {
+        return false;
+    };
+    let a = gtt_protocol::sha256_digest(raw.as_bytes());
+    let b = gtt_protocol::sha256_digest(expected.as_bytes());
+    gtt_protocol::constant_time_eq_32(&a, &b) && raw.len() == expected.len()
+}
+
+/// Inject `<meta name="gtt-session" ...>` into the served HTML `<head>` so same-origin scripts
+/// authenticate to `/api/engine/*` without storing the token in `localStorage`.
+pub fn inject_session_meta(html: &str, token: &str) -> String {
+    let tag = format!("<head>\n  <meta name=\"gtt-session\" content=\"{token}\">");
+    html.replacen("<head>", &tag, 1)
 }
 
 /// Errors that can occur when reading an HTTP request from a stream.
@@ -172,9 +244,14 @@ pub fn read_http_request<R: Read>(reader: &mut R) -> Result<ParsedHttpRequest, H
         body.extend_from_slice(read_slice);
     }
 
+    let origin = parse_header_value(header_str, "origin");
+    let session_token = parse_header_value(header_str, "x-gtt-session");
+
     Ok(ParsedHttpRequest {
         method,
         path: clean_path,
+        origin,
+        session_token,
         body,
     })
 }

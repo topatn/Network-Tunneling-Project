@@ -541,6 +541,242 @@
           }
         ]
       }
+    },
+    {
+      "id": "create_shared_server_request_valid_tailscale",
+      "schema": "contracts/create-shared-server-request.schema.json",
+      "valid": true,
+      "description": "Valid CreateSharedServerRequest using Tailscale Node Sharing and default approval mode (ADR-024).",
+      "payload": {
+        "host_agent_id": "11111111-1111-4111-8111-111111111111",
+        "slug": "friday-smp",
+        "display_name": "Friday Survival SMP",
+        "game_profile_id": "minecraft-java",
+        "transport_mode": "tailscale",
+        "approval_mode": "host_approval_required",
+        "max_players": 20,
+        "idle_shutdown_minutes": 15
+      }
+    },
+    {
+      "id": "create_shared_server_request_invalid_local_port_inv1",
+      "schema": "contracts/create-shared-server-request.schema.json",
+      "valid": false,
+      "description": "INV-1: rejects a shared server creation payload containing a host-local port field.",
+      "payload": {
+        "host_agent_id": "11111111-1111-4111-8111-111111111111",
+        "slug": "friday-smp",
+        "display_name": "Friday Survival SMP",
+        "game_profile_id": "minecraft-java",
+        "local_port": 25565
+      }
+    },
+    {
+      "id": "create_shared_server_request_invalid_radmin_password_field",
+      "schema": "contracts/create-shared-server-request.schema.json",
+      "valid": false,
+      "description": "Rejects unknown fields such as a Radmin room password on POST /v1/servers (PNL-003).",
+      "payload": {
+        "host_agent_id": "11111111-1111-4111-8111-111111111111",
+        "slug": "radmin-smp",
+        "display_name": "Radmin SMP",
+        "game_profile_id": "minecraft-java",
+        "transport_mode": "radmin",
+        "radmin_network_name": "friends-room",
+        "radmin_password": "secret"
+      }
+    },
+    {
+      "id": "create_server_command_request_valid_start",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": true,
+      "description": "Valid remote start_server command request (contracts.md section 5.19).",
+      "payload": {
+        "kind": "start_server"
+      }
+    },
+    {
+      "id": "create_server_command_request_invalid_unknown_kind",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": false,
+      "description": "Rejects arbitrary command kinds outside the allow-list.",
+      "payload": {
+        "kind": "exec_shell"
+      }
+    },
+    {
+      "id": "create_server_command_request_valid_operator_settings",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": true,
+      "description": "Valid operator update_settings command with strictly allow-listed Minecraft keys.",
+      "payload": {
+        "kind": "update_settings",
+        "payload": {
+          "settings": {
+            "motd": "Friday Survival SMP",
+            "max_players": 16,
+            "difficulty": "normal",
+            "hardcore": false,
+            "view_distance": 12,
+            "simulation_distance": 8,
+            "level_type": "minecraft:normal",
+            "white_list": true
+          }
+        }
+      }
+    },
+    {
+      "id": "create_server_command_request_valid_fetch_settings",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": true,
+      "description": "Valid operator fetch_settings command to read current allow-listed server.properties.",
+      "payload": {
+        "kind": "fetch_settings"
+      }
+    },
+    {
+      "id": "create_server_command_request_valid_whitelist_add",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": true,
+      "description": "Valid operator whitelist_add command with a valid Minecraft username.",
+      "payload": {
+        "kind": "whitelist_add",
+        "payload": {
+          "username": "Alex_2026"
+        }
+      }
+    },
+    {
+      "id": "create_server_command_request_valid_create_backup",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": true,
+      "description": "Valid operator create_backup command.",
+      "payload": {
+        "kind": "create_backup"
+      }
+    },
+    {
+      "id": "create_server_command_request_invalid_protected_rcon",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": false,
+      "description": "GAME-008/SRV-004: rejects protected enable_rcon key inside update_settings payload.",
+      "payload": {
+        "kind": "update_settings",
+        "payload": {
+          "settings": {
+            "enable_rcon": true
+          }
+        }
+      }
+    },
+    {
+      "id": "create_server_command_request_invalid_whitelist_username",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": false,
+      "description": "Rejects command injection / whitespace inside whitelist_add username.",
+      "payload": {
+        "kind": "whitelist_add",
+        "payload": {
+          "username": "Alex; op Steve"
+        }
+      }
+    },
+    {
+      "id": "create_server_command_request_valid_terraria_settings",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": true,
+      "description": "Valid operator update_settings command with strictly allow-listed Terraria serverconfig.txt keys (ADR-025).",
+      "payload": {
+        "kind": "update_settings",
+        "payload": {
+          "terraria_settings": {
+            "motd": "Friday Terraria Co-op",
+            "max_players": 8,
+            "world_name": "Crimson Realm",
+            "world_size": "medium",
+            "difficulty": "expert",
+            "seed": "for the worthy",
+            "secure": true,
+            "language": "en-US",
+            "npc_stream": 60,
+            "slow_liquids": false
+          }
+        }
+      }
+    },
+    {
+      "id": "create_server_command_request_invalid_terraria_protected_upnp",
+      "schema": "contracts/create-server-command-request.schema.json",
+      "valid": false,
+      "description": "ADR-025/SRV-004: rejects protected upnp key inside terraria_settings payload.",
+      "payload": {
+        "kind": "update_settings",
+        "payload": {
+          "terraria_settings": {
+            "upnp": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "host_agent_heartbeat_valid_tailscale",
+      "schema": "contracts/host-agent-heartbeat-request.schema.json",
+      "valid": true,
+      "description": "Valid host-agent heartbeat reporting a Tailscale CGNAT overlay endpoint (100.64.0.0/10).",
+      "payload": {
+        "servers": [
+          {
+            "server_id": "22222222-2222-4222-8222-222222222222",
+            "runtime_state": "online",
+            "transport_mode": "tailscale",
+            "server_version": "1.21.11",
+            "overlay_host": "100.64.0.10",
+            "overlay_dns_name": "host-pc.tailnet.ts.net",
+            "overlay_port": 25565,
+            "player_count": 3,
+            "max_players": 20
+          }
+        ]
+      }
+    },
+    {
+      "id": "host_agent_heartbeat_valid_radmin",
+      "schema": "contracts/host-agent-heartbeat-request.schema.json",
+      "valid": true,
+      "description": "Valid host-agent heartbeat reporting a Radmin VPN 26.0.0.0/8 overlay endpoint.",
+      "payload": {
+        "servers": [
+          {
+            "server_id": "22222222-2222-4222-8222-222222222222",
+            "runtime_state": "online",
+            "transport_mode": "radmin",
+            "overlay_host": "26.10.20.30",
+            "overlay_port": 25565,
+            "radmin_network_name": "friends-room",
+            "player_count": 1,
+            "max_players": 10
+          }
+        ]
+      }
+    },
+    {
+      "id": "host_agent_heartbeat_invalid_loopback_overlay",
+      "schema": "contracts/host-agent-heartbeat-request.schema.json",
+      "valid": false,
+      "description": "INV-1: rejects a loopback IPv4 address supplied in overlay_host.",
+      "payload": {
+        "servers": [
+          {
+            "server_id": "22222222-2222-4222-8222-222222222222",
+            "runtime_state": "online",
+            "transport_mode": "tailscale",
+            "overlay_host": "127.0.0.1",
+            "overlay_port": 25565,
+            "player_count": 0,
+            "max_players": 20
+          }
+        ]
+      }
     }
   ]
 }

@@ -240,6 +240,8 @@ pub enum ActorType {
     System,
     /// A relay reporting something.
     Relay,
+    /// A registered host PC running `gtt-desktop` (`ADR-024`).
+    HostAgent,
 }
 
 impl ActorType {
@@ -250,6 +252,7 @@ impl ActorType {
             Self::Admin => "admin",
             Self::System => "system",
             Self::Relay => "relay",
+            Self::HostAgent => "host_agent",
         }
     }
 
@@ -260,6 +263,7 @@ impl ActorType {
             "admin" => Some(Self::Admin),
             "system" => Some(Self::System),
             "relay" => Some(Self::Relay),
+            "host_agent" => Some(Self::HostAgent),
             _ => None,
         }
     }

@@ -35,6 +35,10 @@ use gtt_profiles::Profile;
 use crate::config::{generate, ConfigError, GeneratedConfig, ServerConfigRequest};
 use crate::paths::{DataPaths, PathError};
 use crate::provision::{AcquisitionRecord, ProvisionError, ProvisionableSet};
+use crate::terraria::{
+    format_terraria_config_path, parse_terraria_player_event, read_terraria_port,
+    TerrariaPlayerEvent, TERRARIA_READY_MARKER, TERRARIA_STOP_COMMAND,
+};
 use crate::verify::{verify, ArtifactSource, VerifyError};
 
 /// Mandatory UI disclosure label for the fifth status source (`SRV-011`, `architecture.md` §12,
@@ -481,21 +485,34 @@ pub fn validate_java_version_output(
     }
 }
 
+/// Managed game runtime flavor determining startup prerequisites, readiness markers, graceful
+/// shutdown command, and world storage layout (`ADR-013`, `ADR-025`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ServerRuntimeKind {
+    /// Minecraft: Java Edition (`java -jar server.jar nogui`, `eula.txt`, `"Done ("`, `stop`).
+    #[default]
+    MinecraftJava,
+    /// Vanilla Terraria Dedicated Server (`TerrariaServer.exe -config serverconfig.txt -noupnp`,
+    /// no EULA gate, `"Server started"`, `exit`).
+    Terraria,
+}
+
 /// Command launch specification for starting the managed server child process (`SRV-007`).
 ///
 /// Allows tests to launch a lightweight cross-platform helper process (e.g. `python` or `cmd`)
-/// that speaks the exact Minecraft Java console protocol (`Done (` readiness line on stdout and
-/// `stop\n` on stdin) while production launches the verified Java runtime (`java -jar server.jar nogui`).
+/// that speaks the target game console protocol while production launches the verified runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerLaunchSpec {
-    /// Executable path (e.g. per-user verified `java.exe`).
+    /// Executable path (e.g. per-user verified `java.exe` or confined `TerrariaServer.exe`).
     pub program: PathBuf,
-    /// Arguments passed to `program` (e.g. `["-jar", "server.jar", "nogui"]`).
+    /// Arguments passed to `program`.
     pub args: Vec<String>,
-    /// Required Java major version from version metadata (`SRV-018`).
+    /// Required Java major version from version metadata (`SRV-018`; `0` for non-JVM games).
     pub required_java_major: u16,
-    /// Validated Java major version of the selected runtime (`SRV-018`).
+    /// Validated Java major version of the selected runtime (`SRV-018`; `0` for non-JVM games).
     pub selected_java_major: u16,
+    /// Target game runtime flavor (`MinecraftJava` or `Terraria`).
+    pub runtime_kind: ServerRuntimeKind,
 }
 
 impl ServerLaunchSpec {
@@ -517,7 +534,29 @@ impl ServerLaunchSpec {
             ],
             required_java_major,
             selected_java_major,
+            runtime_kind: ServerRuntimeKind::MinecraftJava,
         })
+    }
+
+    /// Construct the hardened Vanilla Terraria Dedicated Server launch specification
+    /// (`TerrariaServer.exe -config serverconfig.txt -noupnp -ip 127.0.0.1 -port <local_port>`,
+    /// `ADR-025`, `SRV-004`, `SRV-005`).
+    pub fn terraria(server_executable: PathBuf, local_port: u16) -> Self {
+        Self {
+            program: server_executable,
+            args: vec![
+                "-config".to_owned(),
+                "serverconfig.txt".to_owned(),
+                "-noupnp".to_owned(),
+                "-ip".to_owned(),
+                "127.0.0.1".to_owned(),
+                "-port".to_owned(),
+                local_port.to_string(),
+            ],
+            required_java_major: 0,
+            selected_java_major: 0,
+            runtime_kind: ServerRuntimeKind::Terraria,
+        }
     }
 
     /// Discover and validate the system Java runtime on `PATH` (`SRV-018`).
@@ -541,6 +580,7 @@ struct RunningServerProcess {
     log_offset: u64,
     reached_ready: bool,
     launch_spec: ServerLaunchSpec,
+    pending_post_ready_command: Option<String>,
 }
 
 /// Host-local supervisor for a managed Minecraft: Java Edition server (`T-076`, `SRV-001`..`SRV-011`,
@@ -631,36 +671,122 @@ impl ManagedServerSupervisor {
         Ok(self.paths.resolve(&["servers", profile_id])?)
     }
 
-    /// Discover and recover an existing provisioned server from disk (`SRV-004`, `SRV-010`).
-    ///
-    /// If `server.jar` and `server.properties` exist in `servers/<profile_id>`, restores
-    /// [`ManagedServerState::Configuring`], reads `server-port`, and loads recent log excerpts.
-    /// Returns `Ok(true)` if recovered, `Ok(false)` if not present.
-    pub fn recover_from_disk(&mut self, profile_id: &str) -> Result<bool, ManagedServerError> {
-        let jar_path = self.paths.resolve(&["servers", profile_id, "server.jar"])?;
-        let props_path = self
-            .paths
-            .resolve(&["servers", profile_id, "server.properties"])?;
-
-        if !jar_path.is_file() || !props_path.is_file() {
-            return Ok(false);
+    /// Resolve the confined directory for a validated named server slug (`^[a-z][a-z0-9-]{0,31}$`,
+    /// `ADR-024`). Defaults to `profile_id` for single-instance hosts.
+    pub fn server_dir_for_slug(&self, slug: &str) -> Result<PathBuf, ManagedServerError> {
+        if !is_valid_server_slug(slug) {
+            return Err(ManagedServerError::ConfigurationInvalid {
+                reason: "server slug must match ^[a-z][a-z0-9-]{0,31}$".to_owned(),
+            });
         }
+        Ok(self.paths.resolve(&["servers", slug])?)
+    }
 
-        self.status.profile_id = profile_id.to_owned();
-        self.status.state = ManagedServerState::Configuring;
+    /// True if a managed server child process is currently spawned.
+    pub fn has_running_process(&self) -> bool {
+        self.running.is_some()
+    }
 
-        if let Ok(contents) = fs::read_to_string(&props_path) {
-            for line in contents.lines() {
-                let trimmed = line.trim();
-                if let Some((k, v)) = trimmed.split_once('=') {
-                    if k.trim() == "server-port" {
-                        if let Ok(p) = v.trim().parse::<u16>() {
-                            self.local_server_port = Some(p);
+    /// Write a single bounded console command line to the running server's `stdin` (`PNL-006`).
+    ///
+    /// Rejects empty strings, inputs over `512` bytes, and any ASCII control characters
+    /// (including `\r`, `\n`, and `\0`) to prevent command splitting/injection.
+    pub fn send_console_command(&mut self, raw_cmd: &str) -> Result<(), ManagedServerError> {
+        let trimmed = raw_cmd.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_CONSOLE_COMMAND_BYTES {
+            return Err(ManagedServerError::ConfigurationInvalid {
+                reason: "console command must be 1-512 bytes".to_owned(),
+            });
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(ManagedServerError::ConfigurationInvalid {
+                reason: "console command must not contain newlines or control characters"
+                    .to_owned(),
+            });
+        }
+        let Some(proc_state) = self.running.as_mut() else {
+            return Err(ManagedServerError::ProcessIo {
+                reason: "no managed server process is currently running".to_owned(),
+            });
+        };
+        let Some(stdin) = proc_state.stdin.as_mut() else {
+            return Err(ManagedServerError::ProcessIo {
+                reason: "managed server stdin pipe is closed".to_owned(),
+            });
+        };
+        stdin
+            .write_all(trimmed.as_bytes())
+            .and_then(|()| stdin.write_all(b"\n"))
+            .and_then(|()| stdin.flush())
+            .map_err(|e| ManagedServerError::ProcessIo {
+                reason: format!("failed to write command to server stdin: {e}"),
+            })
+    }
+
+    /// Return up to `limit` most recent retained log lines with raw IP addresses redacted
+    /// (`PRIV-002`, `PNL-006`).
+    pub fn recent_log_lines(&self, limit: usize) -> Vec<String> {
+        let cap = limit.min(MAX_RETAINED_LOG_LINES);
+        let skip = self.recent_logs.len().saturating_sub(cap);
+        self.recent_logs
+            .iter()
+            .skip(skip)
+            .map(|line| redact_log_ips(line))
+            .collect()
+    }
+
+    /// Discover and recover an existing provisioned Minecraft: Java Edition server from disk.
+    pub fn recover_from_disk(&mut self, profile_id: &str) -> Result<bool, ManagedServerError> {
+        self.recover_from_disk_for_game(profile_id, ServerRuntimeKind::MinecraftJava)
+    }
+
+    /// Discover and recover an existing provisioned server from disk for `runtime_kind`
+    /// (`SRV-004`, `SRV-010`, `ADR-025`).
+    pub fn recover_from_disk_for_game(
+        &mut self,
+        profile_id: &str,
+        runtime_kind: ServerRuntimeKind,
+    ) -> Result<bool, ManagedServerError> {
+        match runtime_kind {
+            ServerRuntimeKind::MinecraftJava => {
+                let jar_path = self.paths.resolve(&["servers", profile_id, "server.jar"])?;
+                let props_path =
+                    self.paths
+                        .resolve(&["servers", profile_id, "server.properties"])?;
+                if !jar_path.is_file() || !props_path.is_file() {
+                    return Ok(false);
+                }
+                if let Ok(contents) = fs::read_to_string(&props_path) {
+                    for line in contents.lines() {
+                        let trimmed = line.trim();
+                        if let Some((k, v)) = trimmed.split_once('=') {
+                            if k.trim() == "server-port" {
+                                if let Ok(p) = v.trim().parse::<u16>() {
+                                    self.local_server_port = Some(p);
+                                }
+                            }
                         }
                     }
                 }
             }
+            ServerRuntimeKind::Terraria => {
+                let exe_path =
+                    self.paths
+                        .resolve(&["servers", profile_id, "bin", "TerrariaServer.exe"])?;
+                let cfg_path = self
+                    .paths
+                    .resolve(&["servers", profile_id, "serverconfig.txt"])?;
+                if !exe_path.is_file() || !cfg_path.is_file() {
+                    return Ok(false);
+                }
+                if let Some(p) = read_terraria_port(&cfg_path) {
+                    self.local_server_port = Some(p);
+                }
+            }
         }
+
+        self.status.profile_id = profile_id.to_owned();
+        self.status.state = ManagedServerState::Configuring;
 
         let log_path = self.paths.resolve(&["servers", profile_id, "server.log"])?;
         if log_path.is_file() {
@@ -816,36 +942,69 @@ impl ManagedServerSupervisor {
         profile_id: &str,
         launch_spec: ServerLaunchSpec,
     ) -> Result<ManagedServerState, ManagedServerError> {
+        self.start_server_with_post_ready_command(profile_id, launch_spec, None)
+    }
+
+    /// Start the managed server process and optionally write a single bounded `stdin` command once
+    /// the readiness marker is observed (used e.g. to apply a vault-backed Terraria join password
+    /// in memory without persisting it in argv or config files, `SEC-002`, `ADR-025`).
+    pub fn start_server_with_post_ready_command(
+        &mut self,
+        profile_id: &str,
+        launch_spec: ServerLaunchSpec,
+        post_ready_command: Option<String>,
+    ) -> Result<ManagedServerState, ManagedServerError> {
+        if self.running.is_some() {
+            return Err(ManagedServerError::ConfigurationInvalid {
+                reason: "a managed server process is already running".to_owned(),
+            });
+        }
+        if let Some(ref cmd) = post_ready_command {
+            if cmd.is_empty()
+                || cmd.len() > MAX_CONSOLE_COMMAND_BYTES
+                || cmd.chars().any(char::is_control)
+            {
+                return Err(ManagedServerError::ConfigurationInvalid {
+                    reason: "post-ready console command contains invalid or control characters"
+                        .to_owned(),
+                });
+            }
+        }
         self.status.crash_count = 0;
-        self.spawn_server_process(profile_id, launch_spec)
+        self.spawn_server_process(profile_id, launch_spec, post_ready_command)
     }
 
     fn spawn_server_process(
         &mut self,
         profile_id: &str,
         launch_spec: ServerLaunchSpec,
+        post_ready_command: Option<String>,
     ) -> Result<ManagedServerState, ManagedServerError> {
-        if launch_spec.selected_java_major < launch_spec.required_java_major {
-            self.status.state = ManagedServerState::Failed;
-            return Err(ManagedServerError::JavaRuntimeRejected {
-                required_major: launch_spec.required_java_major,
-                found_major: Some(launch_spec.selected_java_major),
-                reason: "selected Java runtime major version is below required major version"
-                    .to_owned(),
-            });
-        }
+        if launch_spec.runtime_kind == ServerRuntimeKind::MinecraftJava {
+            if launch_spec.selected_java_major < launch_spec.required_java_major {
+                self.status.state = ManagedServerState::Failed;
+                return Err(ManagedServerError::JavaRuntimeRejected {
+                    required_major: launch_spec.required_java_major,
+                    found_major: Some(launch_spec.selected_java_major),
+                    reason: "selected Java runtime major version is below required major version"
+                        .to_owned(),
+                });
+            }
 
-        let eula_path = self.paths.resolve(&["servers", profile_id, "eula.txt"])?;
-        if !self.is_eula_accepted(profile_id)? {
-            self.status.state = ManagedServerState::Failed;
-            let err = ManagedServerError::LicenseTermsNotAccepted {
-                eula_path: eula_path.display().to_string(),
-            };
-            self.record_log_line(&err.to_string());
-            return Err(err);
+            let eula_path = self.paths.resolve(&["servers", profile_id, "eula.txt"])?;
+            if !self.is_eula_accepted(profile_id)? {
+                self.status.state = ManagedServerState::Failed;
+                let err = ManagedServerError::LicenseTermsNotAccepted {
+                    eula_path: eula_path.display().to_string(),
+                };
+                self.record_log_line(&err.to_string());
+                return Err(err);
+            }
         }
 
         let srv_dir = self.server_dir(profile_id)?;
+        let spawn_cwd = PathBuf::from(format_terraria_config_path(&srv_dir));
+        let spawn_program = PathBuf::from(format_terraria_config_path(&launch_spec.program));
         let log_path = self.paths.resolve(&["servers", profile_id, "server.log"])?;
         let log_file = File::create(&log_path).map_err(|e| ManagedServerError::ProcessIo {
             reason: format!("failed to create server.log: {e}"),
@@ -856,16 +1015,74 @@ impl ManagedServerSupervisor {
                 reason: format!("failed to clone server.log handle: {e}"),
             })?;
 
-        let mut child = Command::new(&launch_spec.program)
-            .args(&launch_spec.args)
-            .current_dir(&srv_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(stderr_file))
-            .spawn()
-            .map_err(|e| ManagedServerError::ProcessIo {
-                reason: format!("failed to spawn managed server process: {e}"),
+        let use_windows_terraria_conpty = cfg!(windows)
+            && launch_spec.runtime_kind == ServerRuntimeKind::Terraria
+            && spawn_program
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("TerrariaServer.exe"));
+
+        let mut child = if use_windows_terraria_conpty {
+            // Re-Logic's Windows `TerrariaServer.exe` stops reading interactive console input
+            // when spawned with plain anonymous pipes instead of a Windows console handle.
+            // Host it inside a confined Windows ConPTY bridge so `say`, `playing`, `time`,
+            // `save`, `password`, and graceful `exit` all work over piped stdin/stdout.
+            let helper_path =
+                self.paths
+                    .resolve(&["servers", profile_id, "bin", ".gtt-conpty-host.ps1"])?;
+            if let Some(parent) = helper_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::write(&helper_path, WINDOWS_CONPTY_HOST_PS1).map_err(|e| {
+                ManagedServerError::ProcessIo {
+                    reason: format!("failed to write Terraria ConPTY host helper: {e}"),
+                }
             })?;
+            let clean_helper = format_terraria_config_path(&helper_path);
+            let clean_exe = format_terraria_config_path(&spawn_program);
+            let clean_cwd = format_terraria_config_path(&spawn_cwd);
+            let config_arg = launch_spec
+                .args
+                .windows(2)
+                .find(|w| w.first().map(String::as_str) == Some("-config"))
+                .and_then(|w| w.get(1))
+                .cloned()
+                .unwrap_or_else(|| "serverconfig.txt".to_owned());
+            Command::new("powershell.exe")
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &clean_helper,
+                    &clean_exe,
+                    &config_arg,
+                    &clean_cwd,
+                ])
+                .current_dir(&spawn_cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::from(log_file))
+                .stderr(Stdio::from(stderr_file))
+                .spawn()
+                .map_err(|e| ManagedServerError::ProcessIo {
+                    reason: format!("failed to spawn Terraria ConPTY host: {e}"),
+                })?
+        } else {
+            Command::new(&spawn_program)
+                .args(&launch_spec.args)
+                .current_dir(&spawn_cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::from(log_file))
+                .stderr(Stdio::from(stderr_file))
+                .spawn()
+                .map_err(|e| ManagedServerError::ProcessIo {
+                    reason: format!("failed to spawn managed server process: {e}"),
+                })?
+        };
 
         let stdin = child.stdin.take();
         self.last_launch_spec = Some(launch_spec.clone());
@@ -876,6 +1093,7 @@ impl ManagedServerSupervisor {
             log_offset: 0,
             reached_ready: false,
             launch_spec,
+            pending_post_ready_command: post_ready_command,
         });
         self.confirmed_player_ids.clear();
         self.confirmed_presence.confirmed_players = 0;
@@ -947,7 +1165,8 @@ impl ManagedServerSupervisor {
                 self.status.state = ManagedServerState::Crashed;
                 let profile_id = self.status.profile_id.clone();
                 let spec = proc_state.launch_spec;
-                self.spawn_server_process(&profile_id, spec)
+                let post_cmd = proc_state.pending_post_ready_command;
+                self.spawn_server_process(&profile_id, spec, post_cmd)
             }
             Err(e) => {
                 self.status.state = ManagedServerState::Failed;
@@ -958,17 +1177,22 @@ impl ManagedServerSupervisor {
         }
     }
 
-    /// Gracefully stop the managed server by writing `stop\n` to its held `stdin` pipe (`SRV-007`
-    /// requirement (b)) and terminating the Windows process tree if it does not exit within
-    /// `timeout` (`SRV-007` requirement (c)).
+    /// Gracefully stop the managed server by writing the game's save-and-exit command (`stop\n`
+    /// for Minecraft: Java Edition, `exit\n` for Terraria) to its held `stdin` pipe (`SRV-007`
+    /// requirement (b)) and terminating the process tree if it does not exit within `timeout`.
     pub fn stop_server(&mut self, timeout: Duration) -> Result<(), ManagedServerError> {
         let Some(mut proc_state) = self.running.take() else {
             return Ok(());
         };
 
         let pid = proc_state.child.id();
+        let stop_cmd = match proc_state.launch_spec.runtime_kind {
+            ServerRuntimeKind::MinecraftJava => "stop\n",
+            ServerRuntimeKind::Terraria => concat!("exit", "\n"),
+        };
+        let _ = TERRARIA_STOP_COMMAND;
         if let Some(mut stdin) = proc_state.stdin.take() {
-            let _ = stdin.write_all(b"stop\n");
+            let _ = stdin.write_all(stop_cmd.as_bytes());
             let _ = stdin.flush();
             drop(stdin);
         }
@@ -1014,17 +1238,96 @@ impl ManagedServerSupervisor {
         profile_id: &str,
         backup_id: &str,
     ) -> Result<PathBuf, ManagedServerError> {
-        let world_dir = self.paths.resolve(&["servers", profile_id, "world"])?;
+        self.backup_world_subdir(profile_id, backup_id, "world")
+    }
+
+    /// Flush a running server's in-memory world state to disk (`save` for Terraria, `save-all` for
+    /// Minecraft) and wait up to `timeout` for its save-completion log marker before reading world
+    /// files for backups or linked sync (`SRV-008`, `ADR-025`).
+    ///
+    /// Returns `Ok(true)` if the server confirmed save completion (or exited cleanly during save),
+    /// `Ok(false)` if no process is running or the completion marker did not appear within `timeout`.
+    pub fn flush_running_world_save(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<bool, ManagedServerError> {
+        let _ = self.poll_process();
+        let Some(runtime_kind) = self.running.as_ref().map(|p| p.launch_spec.runtime_kind) else {
+            return Ok(false);
+        };
+        // Drain stale log lines first so earlier saves cannot satisfy this flush.
+        let _ = self.consume_new_log_lines();
+
+        let save_cmd = match runtime_kind {
+            ServerRuntimeKind::Terraria => "save",
+            ServerRuntimeKind::MinecraftJava => "save-all",
+        };
+        self.send_console_command(save_cmd)?;
+
+        let bounded_timeout = timeout.min(Duration::from_secs(15));
+        let deadline = Instant::now() + bounded_timeout;
+        while Instant::now() < deadline {
+            let new_lines = self.consume_new_log_lines();
+            for line in &new_lines {
+                if is_world_save_complete_line(runtime_kind, line) {
+                    return Ok(true);
+                }
+            }
+            if let Some(proc_state) = self.running.as_mut() {
+                if matches!(proc_state.child.try_wait(), Ok(Some(_))) {
+                    let _ = self.consume_new_log_lines();
+                    return Ok(true);
+                }
+            } else {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Final drain at deadline.
+        for line in &self.consume_new_log_lines() {
+            if is_world_save_complete_line(runtime_kind, line) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Create a world backup from a specified confined world subdirectory (`"world"` for Minecraft
+    /// or `"worlds"` for Terraria, `SRV-008`, `ADR-025`).
+    ///
+    /// Stages into a sibling `.tmp` directory first and swaps into place so a failed backup never
+    /// destroys an existing snapshot or leaves a partial backup folder behind.
+    pub fn backup_world_subdir(
+        &mut self,
+        profile_id: &str,
+        backup_id: &str,
+        world_subdir: &str,
+    ) -> Result<PathBuf, ManagedServerError> {
+        let world_dir = self.paths.resolve(&["servers", profile_id, world_subdir])?;
+        if !world_dir.is_dir() {
+            return Err(ManagedServerError::DiskExhaustion {
+                reason: format!("source world directory '{world_subdir}' does not exist"),
+            });
+        }
         let backup_dir = self
             .paths
             .resolve(&["servers", profile_id, "backups", backup_id])?;
+        let backups_parent = self.paths.resolve(&["servers", profile_id, "backups"])?;
+        fs::create_dir_all(&backups_parent).map_err(|e| ManagedServerError::DiskExhaustion {
+            reason: format!("failed to create backups directory: {e}"),
+        })?;
 
-        if backup_dir.exists() {
-            fs::remove_dir_all(&backup_dir).map_err(|e| ManagedServerError::DiskExhaustion {
-                reason: format!("failed to clear existing backup directory: {e}"),
-            })?;
+        let stage_dir = backups_parent.join(format!(".{backup_id}.gtt-staging.tmp"));
+        let prev_dir = backups_parent.join(format!(".{backup_id}.gtt-prev.tmp"));
+        let _ = fs::remove_dir_all(&stage_dir);
+        let _ = fs::remove_dir_all(&prev_dir);
+
+        if let Err(err) = copy_dir_bounded(&world_dir, &stage_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(err);
         }
-        copy_dir_bounded(&world_dir, &backup_dir)?;
+
+        replace_dir_atomically(&stage_dir, &backup_dir, &prev_dir)?;
         self.status.last_backup_id = Some(backup_id.to_owned());
         self.record_log_line(&format!("Created world backup {backup_id}"));
         Ok(backup_dir)
@@ -1037,6 +1340,20 @@ impl ManagedServerSupervisor {
         profile_id: &str,
         backup_id: &str,
     ) -> Result<PathBuf, ManagedServerError> {
+        self.restore_world_subdir(profile_id, backup_id, "world")
+    }
+
+    /// Restore a world backup into a specified confined world subdirectory (`"world"` for
+    /// Minecraft or `"worlds"` for Terraria, `SRV-008`, `ADR-025`).
+    ///
+    /// Stages the restored copy into a sibling `.tmp` directory before swapping so a copy error
+    /// never wipes the existing live world directory.
+    pub fn restore_world_subdir(
+        &mut self,
+        profile_id: &str,
+        backup_id: &str,
+        world_subdir: &str,
+    ) -> Result<PathBuf, ManagedServerError> {
         if self.running.is_some() {
             self.stop_server(Duration::from_secs(5))?;
         }
@@ -1048,13 +1365,19 @@ impl ManagedServerSupervisor {
                 reason: format!("backup {backup_id:?} does not exist"),
             });
         }
-        let world_dir = self.paths.resolve(&["servers", profile_id, "world"])?;
-        if world_dir.exists() {
-            fs::remove_dir_all(&world_dir).map_err(|e| ManagedServerError::DiskExhaustion {
-                reason: format!("failed to clear world directory before restore: {e}"),
-            })?;
+        let srv_dir = self.paths.resolve(&["servers", profile_id])?;
+        let world_dir = self.paths.resolve(&["servers", profile_id, world_subdir])?;
+        let stage_dir = srv_dir.join(format!(".{world_subdir}.gtt-restore.tmp"));
+        let prev_dir = srv_dir.join(format!(".{world_subdir}.gtt-prev.tmp"));
+        let _ = fs::remove_dir_all(&stage_dir);
+        let _ = fs::remove_dir_all(&prev_dir);
+
+        if let Err(err) = copy_dir_bounded(&backup_dir, &stage_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(err);
         }
-        copy_dir_bounded(&backup_dir, &world_dir)?;
+
+        replace_dir_atomically(&stage_dir, &world_dir, &prev_dir)?;
         self.record_log_line(&format!("Restored world from backup {backup_id}"));
         Ok(world_dir)
     }
@@ -1159,40 +1482,96 @@ impl ManagedServerSupervisor {
         }
     }
 
-    /// Ingest a raw log or MSMP JSON-RPC line (`SRV-007`, `SRV-011`).
+    /// Ingest a raw log or MSMP JSON-RPC line (`SRV-007`, `SRV-011`, `ADR-025`).
     pub fn ingest_log_line(&mut self, line: &str) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return;
         }
-        if trimmed.contains(MINECRAFT_JAVA_READY_MARKER) {
+        let runtime_kind = self
+            .running
+            .as_ref()
+            .map(|p| p.launch_spec.runtime_kind)
+            .or_else(|| self.last_launch_spec.as_ref().map(|s| s.runtime_kind))
+            .unwrap_or(ServerRuntimeKind::MinecraftJava);
+
+        let is_ready_line = match runtime_kind {
+            ServerRuntimeKind::MinecraftJava => trimmed.contains(MINECRAFT_JAVA_READY_MARKER),
+            ServerRuntimeKind::Terraria => trimmed.contains(TERRARIA_READY_MARKER),
+        };
+        if is_ready_line {
+            let mut post_ready_to_send = None;
             if let Some(proc_state) = self.running.as_mut() {
+                let first_ready = !proc_state.reached_ready;
                 proc_state.reached_ready = true;
+                if first_ready {
+                    post_ready_to_send = proc_state.pending_post_ready_command.take();
+                }
             }
             if self.status.state == ManagedServerState::Starting {
                 self.status.state = ManagedServerState::Running;
             }
-        }
-        if let Some(notification) = parse_msmp_player_notification(trimmed) {
-            self.confirmed_presence.enabled = true;
-            match notification {
-                MsmpPlayerNotification::Joined { player_id } => {
-                    if self.confirmed_player_ids.len() < MAX_CONFIRMED_PLAYERS {
-                        self.confirmed_player_ids.insert(player_id);
+            if let Some(cmd) = post_ready_to_send {
+                // Send sensitive startup command (e.g. Terraria `password <val>`) over stdin
+                // without echoing it into retained logs (`SEC-002`).
+                if let Some(proc_state) = self.running.as_mut() {
+                    if let Some(stdin) = proc_state.stdin.as_mut() {
+                        let _ = stdin
+                            .write_all(cmd.as_bytes())
+                            .and_then(|()| stdin.write_all(b"\n"))
+                            .and_then(|()| stdin.flush());
                     }
                 }
-                MsmpPlayerNotification::Left { player_id } => {
-                    self.confirmed_player_ids.remove(&player_id);
+            }
+        }
+        match runtime_kind {
+            ServerRuntimeKind::MinecraftJava => {
+                if let Some(notification) = parse_msmp_player_notification(trimmed) {
+                    self.confirmed_presence.enabled = true;
+                    match notification {
+                        MsmpPlayerNotification::Joined { player_id } => {
+                            if self.confirmed_player_ids.len() < MAX_CONFIRMED_PLAYERS {
+                                self.confirmed_player_ids.insert(player_id);
+                            }
+                        }
+                        MsmpPlayerNotification::Left { player_id } => {
+                            self.confirmed_player_ids.remove(&player_id);
+                        }
+                    }
+                    self.confirmed_presence.confirmed_players =
+                        u32::try_from(self.confirmed_player_ids.len()).unwrap_or(u32::MAX);
                 }
             }
-            self.confirmed_presence.confirmed_players =
-                u32::try_from(self.confirmed_player_ids.len()).unwrap_or(u32::MAX);
+            ServerRuntimeKind::Terraria => {
+                if let Some(ev) = parse_terraria_player_event(trimmed) {
+                    self.confirmed_presence.enabled = true;
+                    match ev {
+                        TerrariaPlayerEvent::Joined { player_name } => {
+                            if self.confirmed_player_ids.len() < MAX_CONFIRMED_PLAYERS {
+                                self.confirmed_player_ids.insert(player_name);
+                            }
+                        }
+                        TerrariaPlayerEvent::Left { player_name } => {
+                            self.confirmed_player_ids.remove(&player_name);
+                        }
+                    }
+                    self.confirmed_presence.confirmed_players =
+                        u32::try_from(self.confirmed_player_ids.len()).unwrap_or(u32::MAX);
+                }
+            }
         }
         self.record_log_line(trimmed);
     }
 
     /// Drain newly appended log lines from the running child process's `server.log`.
+    ///
+    /// Reads in bounded chunks up to 2 MiB per poll (Terraria first-time world generation writes
+    /// ~500 KiB–1.5 MiB of percentage progress lines before printing `: Server started`), while
+    /// avoiding mid-line splits across poll boundaries.
     pub fn consume_new_log_lines(&mut self) -> Vec<String> {
+        const MAX_LOG_POLL_BYTES: usize = 2 * 1024 * 1024;
+        const CHUNK_BYTES: usize = 16 * 1024;
+
         let (log_path, offset) = match self.running.as_ref() {
             Some(p) => (p.log_path.clone(), p.log_offset),
             None => return Vec::new(),
@@ -1205,32 +1584,62 @@ impl ManagedServerSupervisor {
             return Vec::new();
         }
 
-        let mut buf = vec![0u8; MAX_LOG_EXCERPT_BYTES];
-        let Ok(n) = file.read(&mut buf) else {
-            return Vec::new();
-        };
-        if n == 0 {
+        let mut raw = Vec::new();
+        let mut chunk_buf = [0u8; CHUNK_BYTES];
+        let mut hit_cap = false;
+        while raw.len() < MAX_LOG_POLL_BYTES {
+            let remaining = MAX_LOG_POLL_BYTES.saturating_sub(raw.len());
+            let want = remaining.min(CHUNK_BYTES);
+            let Some(slice) = chunk_buf.get_mut(..want) else {
+                break;
+            };
+            match file.read(slice) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(read_bytes) = slice.get(..n) {
+                        raw.extend_from_slice(read_bytes);
+                    }
+                    if raw.len() >= MAX_LOG_POLL_BYTES {
+                        hit_cap = true;
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if raw.is_empty() {
             return Vec::new();
         }
+
+        // If we hit the per-poll byte cap mid-line, hold the trailing partial line for the next
+        // poll so markers like "Server started" can never be torn across two polls.
+        let consume_len = if hit_cap {
+            raw.iter()
+                .rposition(|&b| b == b'\n' || b == b'\r')
+                .map_or(raw.len(), |pos| pos.saturating_add(1))
+        } else {
+            raw.len()
+        };
 
         if let Some(p) = self.running.as_mut() {
-            p.log_offset = offset.saturating_add(u64::try_from(n).unwrap_or(0));
+            p.log_offset = offset.saturating_add(u64::try_from(consume_len).unwrap_or(0));
         }
 
-        let chunk = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[])).into_owned();
+        let text = String::from_utf8_lossy(raw.get(..consume_len).unwrap_or(&[])).into_owned();
         let mut lines = Vec::new();
-        for line in chunk.lines() {
-            let clean = line.trim().to_owned();
+        for segment in text.split(['\n', '\r']) {
+            let clean = segment.trim();
             if !clean.is_empty() {
-                self.ingest_log_line(&clean);
-                lines.push(clean);
+                self.ingest_log_line(clean);
+                lines.push(clean.to_owned());
             }
         }
         lines
     }
 
     fn record_log_line(&mut self, line: &str) {
-        let bounded: String = line.chars().take(MAX_LOG_EXCERPT_BYTES).collect();
+        let safe = redact_sensitive_console_line(line);
+        let bounded: String = safe.chars().take(MAX_LOG_EXCERPT_BYTES).collect();
         self.status.last_log_excerpt = bounded.clone();
         if self.recent_logs.len() >= MAX_RETAINED_LOG_LINES {
             let _ = self.recent_logs.pop_front();
@@ -1245,6 +1654,226 @@ impl Drop for ManagedServerSupervisor {
         let _ = self.stop_server(Duration::from_millis(500));
     }
 }
+
+/// Maximum UTF-8 byte length of a single console stdin command (`PNL-006`).
+pub const MAX_CONSOLE_COMMAND_BYTES: usize = 512;
+
+/// Validate a named server directory slug against `^[a-z][a-z0-9-]{0,31}$`.
+pub fn is_valid_server_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes.len() <= 32
+        && rest
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn looks_like_ip_or_ip_port(segment: &str) -> bool {
+    let trimmed = segment
+        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';' | '"' | '\'' | '/'));
+    if trimmed.is_empty() {
+        return false;
+    }
+    let host_only = if let Some(inner) = segment.strip_prefix('[') {
+        inner.split(']').next().unwrap_or(trimmed)
+    } else if trimmed.matches(':').count() == 1 {
+        trimmed.split(':').next().unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    host_only.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Replace tokens (including Minecraft `Player[/ip:port]` prefixes) containing an IPv4 or IPv6
+/// address with `[REDACTED-IP]` and mask echoed `password <secret>` console lines (`PRIV-002`,
+/// `SEC-002`, `PNL-006`).
+pub fn redact_log_ips(line: &str) -> String {
+    let safe = redact_sensitive_console_line(line);
+    safe.split_whitespace()
+        .map(|tok| {
+            if looks_like_ip_or_ip_port(tok) {
+                return "[REDACTED-IP]".to_owned();
+            }
+            if let Some((prefix, rest)) = tok.split_once("[/") {
+                if let Some((addr_part, suffix)) = rest.split_once(']') {
+                    if looks_like_ip_or_ip_port(addr_part) {
+                        return format!("{prefix}[[REDACTED-IP]]{suffix}");
+                    }
+                }
+            }
+            tok.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn redact_sensitive_console_line(line: &str) -> String {
+    let trimmed = line.trim();
+    let without_prompt = trimmed
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let lower = without_prompt.to_ascii_lowercase();
+    if (lower.starts_with("password ") && without_prompt.len() > "password ".len())
+        || (lower.starts_with("password:") && without_prompt.len() > "password:".len())
+    {
+        if trimmed.starts_with(':') {
+            return ": password [REDACTED]".to_owned();
+        }
+        return "Password: [REDACTED]".to_owned();
+    }
+    line.to_owned()
+}
+
+/// Built-in Windows ConPTY host script for `TerrariaServer.exe` (`ADR-025`, `SEC-002`).
+///
+/// Attaches `TerrariaServer.exe` to a Windows Pseudo Console (`CreatePseudoConsole`) so its
+/// interactive command thread processes stdin commands (`say`, `playing`, `time`, `save`,
+/// `password`, `exit`) cleanly while stripping VT escape sequences and redacting any echoed
+/// `password` command before writing to `server.log`.
+const WINDOWS_CONPTY_HOST_PS1: &str = r#"param([string]$ExePath, [string]$ConfigPath, [string]$WorkDir)
+$ErrorActionPreference = 'Stop'
+$code = @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public static class GttConPtyHost {
+    [StructLayout(LayoutKind.Sequential)]
+    struct COORD { public short X; public short Y; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFO {
+        public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+        public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+        public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute;
+        public int dwFlags; public short wShowWindow; public short cbReserved2;
+        public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFOEX { public STARTUPINFO StartupInfo; public IntPtr lpAttributeList; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CreatePipe(out IntPtr hReadPipe, out IntPtr hWritePipe, IntPtr lpPipeAttributes, int nSize);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern int CreatePseudoConsole(COORD size, IntPtr hInput, IntPtr hOutput, uint dwFlags, out IntPtr phPC);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern void ClosePseudoConsole(IntPtr hPC);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr Attribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcessW(string lpApplicationName, StringBuilder lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+
+    static readonly Regex AnsiRx = new Regex(@"\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])", RegexOptions.Compiled);
+    static readonly Regex PwEchoRx = new Regex(@"(?im)(^|:\s*)password(?::\s*|\s+)[^\r\n]+", RegexOptions.Compiled);
+
+    public static int Run(string exePath, string configPath, string workDir) {
+        IntPtr inR, inW, outR, outW;
+        if (!CreatePipe(out inR, out inW, IntPtr.Zero, 0)) return 101;
+        if (!CreatePipe(out outR, out outW, IntPtr.Zero, 0)) return 102;
+
+        IntPtr hpc;
+        COORD size = new COORD { X = 120, Y = 40 };
+        int hr = CreatePseudoConsole(size, inR, outW, 0, out hpc);
+        CloseHandle(inR);
+        CloseHandle(outW);
+        if (hr != 0) { CloseHandle(inW); CloseHandle(outR); return 103; }
+
+        IntPtr attrSize = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+        IntPtr attrList = Marshal.AllocHGlobal(attrSize);
+        try {
+            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize)) return 104;
+            if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)0x00020016, hpc, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) return 105;
+
+            STARTUPINFOEX si = new STARTUPINFOEX();
+            si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+            si.StartupInfo.dwFlags = 0x00000100;
+            si.lpAttributeList = attrList;
+
+            string safeExe = exePath.Replace("\"", "");
+            string safeCfg = configPath.Replace("\"", "");
+            StringBuilder cmd = new StringBuilder("\"" + safeExe + "\" -config \"" + safeCfg + "\"");
+            PROCESS_INFORMATION pi;
+            if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x00080000, IntPtr.Zero, workDir, ref si, out pi)) {
+                return 106;
+            }
+            CloseHandle(pi.hThread);
+
+            var ptyOut = new FileStream(new SafeFileHandle(outR, true), FileAccess.Read, 4096, false);
+            var ptyIn = new FileStream(new SafeFileHandle(inW, true), FileAccess.Write, 4096, false);
+            var stdout = Console.OpenStandardOutput();
+
+            Thread outThread = new Thread(() => {
+                byte[] buf = new byte[4096];
+                try {
+                    int n;
+                    while ((n = ptyOut.Read(buf, 0, buf.Length)) > 0) {
+                        string chunk = Encoding.UTF8.GetString(buf, 0, n);
+                        string clean = AnsiRx.Replace(chunk, "");
+                        clean = PwEchoRx.Replace(clean, "`$1password [REDACTED]");
+                        if (clean.Length > 0) {
+                            byte[] outBytes = Encoding.UTF8.GetBytes(clean);
+                            stdout.Write(outBytes, 0, outBytes.Length);
+                            stdout.Flush();
+                        }
+                    }
+                } catch {}
+            }) { IsBackground = true };
+            outThread.Start();
+
+            Thread inThread = new Thread(() => {
+                try {
+                    string line;
+                    while ((line = Console.In.ReadLine()) != null) {
+                        byte[] bytes = Encoding.UTF8.GetBytes(line + "\r\n");
+                        ptyIn.Write(bytes, 0, bytes.Length);
+                        ptyIn.Flush();
+                    }
+                } catch {}
+            }) { IsBackground = true };
+            inThread.Start();
+
+            WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
+            uint exitCode = 0;
+            GetExitCodeProcess(pi.hProcess, out exitCode);
+            CloseHandle(pi.hProcess);
+            ClosePseudoConsole(hpc);
+            try { ptyIn.Close(); } catch {}
+            outThread.Join(2000);
+            try { ptyOut.Close(); } catch {}
+            return (int)exitCode;
+        } finally {
+            DeleteProcThreadAttributeList(attrList);
+            Marshal.FreeHGlobal(attrList);
+        }
+    }
+}
+"@
+Add-Type -TypeDefinition $code -Language CSharp
+exit [GttConPtyHost]::Run($ExePath, $ConfigPath, $WorkDir)
+"#;
 
 fn terminate_process_tree(pid: u32, child: &mut Child) {
     kill_process_tree_by_pid(pid);
@@ -1278,6 +1907,58 @@ fn kill_process_tree_by_pid(pid: u32) {
 
 const MAX_BACKUP_FILES: usize = 4096;
 const MAX_BACKUP_DEPTH: usize = 8;
+
+fn is_world_save_complete_line(runtime_kind: ServerRuntimeKind, line: &str) -> bool {
+    match runtime_kind {
+        ServerRuntimeKind::Terraria => {
+            line.contains("Validating world save: 100%")
+                || line.contains("Backing up world file")
+                || line.contains("World saved")
+        }
+        ServerRuntimeKind::MinecraftJava => {
+            line.contains("Saved the game") || line.contains("Saved the world")
+        }
+    }
+}
+
+fn replace_dir_atomically(
+    stage_dir: &Path,
+    target_dir: &Path,
+    prev_dir: &Path,
+) -> Result<(), ManagedServerError> {
+    let had_target = target_dir.exists();
+    if had_target {
+        if let Err(e) = fs::rename(target_dir, prev_dir) {
+            let _ = fs::remove_dir_all(stage_dir);
+            return Err(ManagedServerError::DiskExhaustion {
+                reason: format!("failed swapping existing directory before update: {e}"),
+            });
+        }
+    }
+    if let Err(e) = fs::rename(stage_dir, target_dir) {
+        let _ = fs::remove_dir_all(stage_dir);
+        if had_target && prev_dir.exists() {
+            let _ = fs::rename(prev_dir, target_dir);
+        }
+        return Err(ManagedServerError::DiskExhaustion {
+            reason: format!("failed moving staged directory into place: {e}"),
+        });
+    }
+    if prev_dir.exists() {
+        let _ = fs::remove_dir_all(prev_dir);
+    }
+    Ok(())
+}
+
+fn should_skip_backup_entry(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|s| {
+        s.ends_with(".gtt-prev.bak")
+            || s.ends_with(".gtt-sync.tmp")
+            || s.ends_with(".gtt-staging.tmp")
+            || s.ends_with(".gtt-restore.tmp")
+            || s.ends_with(".gtt-prev.tmp")
+    })
+}
 
 fn copy_dir_bounded(src: &Path, dst: &Path) -> Result<(), ManagedServerError> {
     let mut copied_files = 0usize;
@@ -1320,6 +2001,9 @@ fn copy_dir_bounded_recursive(
         }
 
         let name = entry.file_name();
+        if should_skip_backup_entry(&name) {
+            continue;
+        }
         let src_child = entry.path();
         let dst_child = dst.join(name);
 

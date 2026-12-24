@@ -25,7 +25,9 @@ transitive rows here would be a list nobody maintains and would not be a control
 | Crate | Version | Purpose | Licence | Maintenance note | Added by |
 |---|---|---|---|---|---|
 | `sqlx` | 0.9.0 | PostgreSQL driver for the persistence layer, and `sqlx migrate` (ADR-008, ADR-017) | Apache-2.0 | Repo pushed 2026-10-16, not archived. `rust-version = 1.94.0`, which is why the workspace MSRV is 1.94 rather than 1.77. Added with **`default-features = false`** and only `postgres`, `runtime-tokio`, `uuid`, `chrono`, `json`: the defaults pull `sqlite`, `mysql` and `native-tls`, none of which this project uses. **`macros` and `derive` are both deliberately off** — see below | T-034 |
-| `tokio` | 1.53.3 | Async runtime. A **dev-dependency of `gtt-control-plane` only** for now | MIT | Repo pushed 2026-10-16, not archived. Will move to `[dependencies]` when the HTTP server exists (T-040); until then it would be a dependency the library does not use | T-034 |
+| `tokio` | 1.53.3 | Async runtime. Promoted from dev-dependency to direct dependency of `gtt-control-plane` (with `net`, `signal` features added) for the runnable `axum` HTTP server (`T-133`, `ADR-024`) | MIT | Repo pushed 2026-10-16, not archived. Pure Rust. | T-034, T-133 |
+| `axum` | 0.8.9 | HTTP server router and static asset serving for the runnable `gtt-control-plane` binary (`default-features = false, features = ["http1", "json", "tokio", "query"]`, `T-133`, `ADR-024`) | MIT | Pure Rust, actively maintained under `tokio-rs`; no `openssl` or C-compiler build requirement. | T-133 |
+| `sha1` | 0.11.0 | Verifying Mojang official `piston-meta` release manifest SHA-1 digests for `server.jar` downloads (`SRV-002`, `PNL-007`, `ADR-024`) | MIT OR Apache-2.0 | Already present in `Cargo.lock` (v0.11.0, sharing `digest 0.11.3` with `sha2 0.11.1`); adds zero new crates. Pinned SHA-256 remains supported for local artifacts. | T-132 |
 | `uuid` | 1.28.0 | Tunnel, user, session and allocation identifiers | MIT OR Apache-2.0 | Active; a dependency of `sqlx`, so it would be in the tree regardless | T-034 |
 | `chrono` | 0.4.45 | `timestamptz` columns | MIT OR Apache-2.0 | Active; a dependency of `sqlx`, so it would be in the tree regardless | T-034 |
 | `serde` | 1.0.229 | Derives for the database entities and `jsonb` binding via `sqlx`'s `json` feature; `gtt-profiles` derives `Profile`, `Mapping`, `Protocol` and `Evidence` from it (T-032); `gtt-protocol` derives HTTP/control DTOs, allocation token headers/claims, auth DTOs, and example vectors from it (T-031, T-040, T-050); `gtt-engine` derives forward-compatible response DTOs in the control-plane API client from it (T-047); `gtt-desktop` derives per-user install receipts, signed update manifests, uninstall reports, and encrypted credential vault records from it (T-074, T-100, T-101, T-102) | MIT OR Apache-2.0 | Active | T-034, T-032, T-031, T-040, T-047, T-050, T-074, T-100, T-101, T-102 |
@@ -53,6 +55,10 @@ recorded) and `uuid` as a dev-dependency. `Cargo.lock` therefore gains **five li
 three names added to the `gtt-profiles` entry -- and **no new crate**: the count stays at the
 **167** measured for T-034. Both numbers were measured after the change rather than assumed,
 because a register whose counts are stale is worse than one with no counts.
+
+### Why `ureq` and `rustls` were not added for `gtt-engine` HTTPS (`ADR-024`, 2026-12-18)
+
+`ureq` with `rustls` depends on `ring` or `aws-lc-rs`. Those crates contain C and assembly code and fail to compile on Windows GNU toolchains without `gcc`, `cmake`, and `nasm`. `native-tls` depends on `openssl` on Linux, which `deny.toml` bans. Instead, `gtt-engine` implements `ProcessHttpsTransport` behind `HttpTransport`. It runs the system `curl` binary (`curl 8.23.0` with Schannel on Windows 10 and 11) and passes headers through `stdin` with `--config -` so tokens never appear in process arguments. It sets `--proto =https`, `--proto-redir =https`, `--tlsv1.2`, and bounded response reads. A pure-Rust TLS client can replace `ProcessHttpsTransport` behind `HttpTransport` later without changing callers.
 
 ### Why `sqlx`'s `macros` and `derive` features are off
 

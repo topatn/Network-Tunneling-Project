@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gtt.invalid/contracts/create-server-command-request.schema.json",
+  "title": "CreateServerCommandRequest",
+  "description": "Request body for POST /v1/servers/{id}/commands (contracts.md section 5.19, ADR-024).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "start_server",
+        "stop_server",
+        "mint_tailscale_invite",
+        "create_backup",
+        "update_settings",
+        "whitelist_add",
+        "whitelist_remove",
+        "fetch_logs",
+        "fetch_settings"
+      ]
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "motd": { "type": "string", "minLength": 0, "maxLength": 59 },
+            "max_players": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "difficulty": { "type": "string", "enum": ["peaceful", "easy", "normal", "hard"] },
+            "gamemode": { "type": "string", "enum": ["survival", "creative", "adventure", "spectator"] },
+            "hardcore": { "type": "boolean" },
+            "force_gamemode": { "type": "boolean" },
+            "pvp": { "type": "boolean" },
+            "allow_flight": { "type": "boolean" },
+            "enable_command_block": { "type": "boolean" },
+            "spawn_protection": { "type": "integer", "minimum": 0, "maximum": 64 },
+            "level_seed": { "type": "string", "maxLength": 128 },
+            "level_type": {
+              "type": "string",
+              "enum": [
+                "minecraft:normal",
+                "minecraft:flat",
+                "minecraft:large_biomes",
+                "minecraft:amplified",
+                "minecraft:single_biome_surface"
+              ]
+            },
+            "generate_structures": { "type": "boolean" },
+            "allow_nether": { "type": "boolean" },
+            "spawn_animals": { "type": "boolean" },
+            "spawn_monsters": { "type": "boolean" },
+            "spawn_npcs": { "type": "boolean" },
+            "view_distance": { "type": "integer", "minimum": 2, "maximum": 32 },
+            "simulation_distance": { "type": "integer", "minimum": 3, "maximum": 32 },
+            "entity_broadcast_range_percentage": { "type": "integer", "minimum": 10, "maximum": 1000 },
+            "player_idle_timeout": { "type": "integer", "minimum": 0, "maximum": 1440 },
+            "white_list": { "type": "boolean" },
+            "enforce_whitelist": { "type": "boolean" },
+            "online_mode": { "type": "boolean" },
+            "require_resource_pack": { "type": "boolean" },
+            "resource_pack": { "type": "string", "maxLength": 256 },
+            "resource_pack_sha1": { "type": "string", "maxLength": 40 }
+          }
+        },
+        "terraria_settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "motd": { "type": "string", "minLength": 0, "maxLength": 128 },
+            "max_players": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "world_name": { "type": "string", "minLength": 1, "maxLength": 32 },
+            "world_size": { "type": "string", "enum": ["small", "medium", "large"] },
+            "difficulty": { "type": "string", "enum": ["classic", "expert", "master", "journey"] },
+            "seed": { "type": "string", "maxLength": 128 },
+            "secure": { "type": "boolean" },
+            "language": {
+              "type": "string",
+              "enum": [
+                "en-US",
+                "de-DE",
+                "it-IT",
+                "fr-FR",
+                "es-ES",
+                "ru-RU",
+                "zh-Hans",
+                "pt-BR",
+                "pl-PL"
+              ]
+            },
+            "npc_stream": { "type": "integer", "minimum": 0, "maximum": 60 },
+            "slow_liquids": { "type": "boolean" }
+          }
+        },
+        "username": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]{3,16}$"
+        },
+        "max_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    }
+  }
+}

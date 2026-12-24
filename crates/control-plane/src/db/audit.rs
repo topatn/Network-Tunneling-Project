@@ -31,11 +31,14 @@ use crate::error::Rejection;
 /// Matched exactly. This is an allow-list, not a prefix or pattern match: a key that
 /// merely *starts* with an allowed key would let `reason_token` through.
 pub const ALLOWED_METADATA_KEYS: &[&str] = &[
+    "command_kind",
     "count",
     "profile_id",
     "reason",
+    "role",
     "state_after",
     "state_before",
+    "transport_mode",
 ];
 
 /// Longest permitted string value. Chosen so a state name, a reason code, or a profile
@@ -220,6 +223,28 @@ pub enum AuditAction {
     AdminLogin,
     /// Administrator redeemed offline recovery code (`SEC-018`, `INV-5`).
     AdminRecoveryUsed,
+    /// Host PC agent registered (`POST /v1/host-agents`, `ADR-024`).
+    HostAgentRegistered,
+    /// Shared server created (`POST /v1/servers`).
+    ServerCreated,
+    /// Shared server updated (`PATCH /v1/servers/{id}`).
+    ServerUpdated,
+    /// Shared server soft-deleted (`DELETE /v1/servers/{id}`).
+    ServerDeleted,
+    /// Shared server invite created (`POST /v1/servers/{id}/invites`).
+    ServerInviteCreated,
+    /// Shared server invite claimed (`POST /v1/server-invites/claim`).
+    ServerInviteClaimed,
+    /// Shared server member role updated (`PATCH /v1/servers/{id}/members/{user_id}`).
+    ServerMemberUpdated,
+    /// Shared server member revoked (`DELETE /v1/servers/{id}/members/{user_id}`).
+    ServerMemberRevoked,
+    /// Remote command queued/requested (`POST /v1/servers/{id}/commands`).
+    ServerCommandRequested,
+    /// Pending command approved or rejected (`POST /v1/servers/{id}/commands/{cmd_id}/decision`).
+    ServerCommandDecided,
+    /// Command completed by host agent (`POST /internal/v1/host-agents/commands/{id}/complete`).
+    ServerCommandCompleted,
 }
 
 impl AuditAction {
@@ -243,6 +268,17 @@ impl AuditAction {
         Self::AdminSigningKeyRotated,
         Self::AdminLogin,
         Self::AdminRecoveryUsed,
+        Self::HostAgentRegistered,
+        Self::ServerCreated,
+        Self::ServerUpdated,
+        Self::ServerDeleted,
+        Self::ServerInviteCreated,
+        Self::ServerInviteClaimed,
+        Self::ServerMemberUpdated,
+        Self::ServerMemberRevoked,
+        Self::ServerCommandRequested,
+        Self::ServerCommandDecided,
+        Self::ServerCommandCompleted,
     ];
 
     /// Stored string value for `audit_events.action`.
@@ -266,6 +302,17 @@ impl AuditAction {
             Self::AdminSigningKeyRotated => "admin.signing_key_rotated",
             Self::AdminLogin => "admin.login",
             Self::AdminRecoveryUsed => "admin.recovery_used",
+            Self::HostAgentRegistered => "host_agent.registered",
+            Self::ServerCreated => "server.created",
+            Self::ServerUpdated => "server.updated",
+            Self::ServerDeleted => "server.deleted",
+            Self::ServerInviteCreated => "server_invite.created",
+            Self::ServerInviteClaimed => "server_invite.claimed",
+            Self::ServerMemberUpdated => "server_member.updated",
+            Self::ServerMemberRevoked => "server_member.revoked",
+            Self::ServerCommandRequested => "server_command.requested",
+            Self::ServerCommandDecided => "server_command.decided",
+            Self::ServerCommandCompleted => "server_command.completed",
         }
     }
 }

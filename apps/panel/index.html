@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>GTT Shared Server Panel</title>
+  <link rel="stylesheet" href="./src/tokens.css">
+  <link rel="stylesheet" href="./src/panel.css">
+</head>
+<body>
+  <a class="skip-link" href="#panel-root">Skip to main content</a>
+
+  <header class="topbar" role="banner">
+    <div class="topbar__inner">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">GTT</span>
+        <span class="brand__title">Shared Servers</span>
+      </div>
+
+      <nav class="topnav" aria-label="Primary navigation" id="panel-nav" hidden>
+        <a href="#/servers" class="nav-link" data-route="servers">My Servers</a>
+        <a href="#/join" class="nav-link" data-route="join">Claim Invite</a>
+      </nav>
+
+      <div class="topbar__actions">
+        <label class="sr-only" for="theme-select">Color theme</label>
+        <select id="theme-select" class="select select--compact" aria-label="Color theme">
+          <option value="system">Theme: System</option>
+          <option value="light">Theme: Light</option>
+          <option value="dark">Theme: Dark</option>
+        </select>
+
+        <span id="user-badge" class="user-badge" hidden></span>
+        <button type="button" id="btn-sign-out" class="btn btn--secondary btn--sm" hidden>Sign Out</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="toast-region" aria-live="polite" aria-atomic="true" id="panel-live-region"></div>
+
+  <main id="panel-root" class="container" tabindex="-1">
+    <section class="card card--narrow">
+      <h1 class="h1">Loading panel…</h1>
+      <p class="muted">Checking control-plane configuration.</p>
+    </section>
+  </main>
+
+  <footer class="footer" role="contentinfo">
+    <div class="footer__inner">
+      <p class="footer__note">
+        Game servers run on each host's own PC and connect over Tailscale Node Sharing or Radmin VPN.
+        This panel stores only overlay addresses and status metadata, never local addresses or room passwords.
+      </p>
+      <p class="footer__disclaimer">
+        NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT
+      </p>
+    </div>
+  </footer>
+
+  <script src="./src/api.js" defer></script>
+  <script src="./src/panel.js" defer></script>
+</body>
+</html>

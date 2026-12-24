@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// All eleven JSON Schemas required by `contracts.md` and `scripts/audit_traceability.py`.
+/// All fourteen JSON Schemas required by `contracts.md` and `scripts/audit_traceability.py`.
 const EXPECTED_SCHEMAS: &[&str] = &[
     "contracts/error.schema.json",
     "contracts/error-response.schema.json",
@@ -35,6 +35,9 @@ const EXPECTED_SCHEMAS: &[&str] = &[
     "contracts/claim-invitation-request.schema.json",
     "contracts/claim-invitation-response.schema.json",
     "contracts/tunnel.schema.json",
+    "contracts/create-shared-server-request.schema.json",
+    "contracts/create-server-command-request.schema.json",
+    "contracts/host-agent-heartbeat-request.schema.json",
 ];
 
 fn repo_root() -> PathBuf {

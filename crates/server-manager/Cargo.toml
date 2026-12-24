@@ -16,6 +16,11 @@ publish.workspace = true
 # already carries both 0.10.9 and 0.11.1 transitively, so this adds an edge rather than a
 # crate. Implementing SHA-256 here instead was rejected under AGENTS.md section 5.2.
 sha2 = "0.11"
+# Added by T-132 (PNL-007, ADR-024): already present in Cargo.lock (0.11.0, sharing digest 0.11.3
+# with sha2) to verify Mojang official piston-meta release manifest SHA-1 digests.
+sha1 = "0.11"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 # The profile supplies the ports a generated configuration writes, and the provisionable set
 # is keyed by profile id. This is the `server-manager -> gtt-profiles` edge architecture.md

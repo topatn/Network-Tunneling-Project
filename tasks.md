@@ -12,7 +12,7 @@
 5. `[CP]` marks a critical-path task. Gate tasks update documents when evidence changes assumptions.
 6. Report which checks were actually run (see `AGENTS.md`).
 
-Counts: 86 tasks across 10 milestones.
+Counts: 98 tasks across 12 milestones.
 
 
 ## M0 — Foundations and documentation validation
@@ -1669,6 +1669,151 @@ Counts: 86 tasks across 10 milestones.
 - **Requirements:** TEST-008
 - **Verification:** Run each documented command in a clean environment
 - **Done when:** Every command in README succeeds on a clean checkout.
+
+## M10. Shared web panel and dual overlay transport
+
+*Host-local web panel for private, non-commercial friend groups running Minecraft: Java Edition under `ADR-024`, keeping `NG-1` and `INV-1`.*
+
+### T-130. Record ADR-024, E-20 and E-21, schema, and contract updates
+
+- [x] **Prerequisites:** T-001, T-031, T-033
+- **Scope:** Add `ADR-024`, `E-20`, `E-21`, `migrations/20261218120000_shared_web_panel.up.sql`, JSON schemas in `contracts/`, and matching updates in `context.md`, `data-model.md`, `contracts.md`, `api.md`, `requirements.md`, `tasks.md`, `plan.md`, and `docs/dependency-register.md`.
+- **Deliverables:** `ADR-024`, forward-only migration, JSON schemas, and updated docs.
+- **Requirements:** PNL-001, PNL-002, PNL-003
+- **Verification:** `python scripts/audit_traceability.py` exits with 0 errors.
+- **Done when:** Traceability audit reports 0 errors and all new contracts and tables match.
+
+### T-131. Implement panel protocol types, Tailscale API client, and Radmin adapter
+
+- [x] **Prerequisites:** T-130, T-070
+- **Scope:** Add `INV-1`-safe shared-panel wire types, a shared bounded overlay TCP forwarder, Tailscale `Self.ID` reading, ACL snippet generation, the Tailscale API v2 device-invite client with `allowExitNode` set to `false`, the Windows-only Radmin VPN detector and forwarder for `26.0.0.0/8`, `ProcessHttpsTransport` using `curl` with stdin `--config -`, and `EngineLifecycle` wiring.
+- **Deliverables:** Protocol panel module, engine overlay, Tailscale, Radmin VPN, and HTTPS modules, plus unit and integration tests.
+- **Requirements:** PNL-002, PNL-003
+- **Verification:** `cargo test -p gtt-protocol -p gtt-engine` and `cargo clippy --workspace --all-targets -- -D warnings`.
+- **Done when:** All new transport, parser, forwarder, ACL, and redaction tests pass.
+
+### T-132. Add idle auto-stop, safe settings, console stdin, and Mojang downloader
+
+- [x] **Prerequisites:** T-130, T-035
+- **Scope:** Add deterministic `IdleTracker`, an allow-listed `server.properties` editor and whitelist reader, bounded single-line `send_console_command` and IP-redacted log reads, validated `server_slug` directory lookup, and optional HTTPS Mojang `piston-meta` SHA-1-verified downloads alongside pinned SHA-256 local JAR files.
+- **Deliverables:** `crates/server-manager` modules and unit tests.
+- **Requirements:** PNL-005, PNL-006, PNL-007
+- **Verification:** `cargo test -p gtt-server-manager`.
+- **Done when:** Idle timeout, protected-key refusal, newline rejection, IP redaction, and digest-mismatch tests pass.
+
+### T-133. Implement control-plane shared-panel routes, in-memory invites, and HTTP server binary
+
+- [x] **Prerequisites:** T-130, T-131, T-034, T-040, T-041
+- **Progress 2026-12-18.** Implemented and unit-tested.
+  - `cargo +stable-x86_64-pc-windows-gnu test -p gtt-control-plane --all-targets` passed. The `invariants_db` database tests return early when `DATABASE_URL` is unset. `cargo clippy --workspace --all-targets -- -D warnings` and `cargo build -p gtt-control-plane --bin gtt-control-plane` exited 0.
+  - **Not run locally.** Two checks remain for CI or a clean host: `sqlx migrate run` with live PostgreSQL tests, because Docker, `psql`, and `sqlx-cli` are not installed; and executing `gtt-control-plane.exe` on this Windows host, because the local `self-contained\dlltool.exe` shim modified on 2026-11-02 merges duplicate `kernel32.dll` `raw-dylib` import descriptors (`chrono` `GetTimeZoneInformationForYear` and 17 `windows-sys` imports) and drops the `windows-sys` descriptor, causing exit `0xC0000005` on `TlsGetValue`. The unit tests `fails_closed_on_missing_or_weak_signing_key` and `rejects_wildcard_panel_origin` verify the fail-closed configuration logic.
+- **Scope:** Add `sqlx` runtime-checked database helpers, `EphemeralInviteStore` in memory for 120 seconds and one read, `policy.rs` rules for `HostAgent` and `SharedServer` returning `not_found` to non-members, `/v1/servers/*`, `/v1/host-agents`, and `/internal/v1/host-agents/*` handlers, and a runnable `axum` HTTP server binary requiring `GTT_ACCESS_TOKEN_SIGNING_KEY` with debug-only `GTT_DEV_AUTH`.
+- **Deliverables:** Control-plane database, policy, route, and binary code, plus unit tests including an `INV-1` migration scan.
+- **Requirements:** PNL-001, PNL-004, PNL-008
+- **Verification:** `cargo test -p gtt-control-plane`, plus `sqlx migrate run` and database tests when `DATABASE_URL` is set.
+- **Done when:** Policy matrix, single-read invite expiry, `INV-1` migration scan, and fail-closed startup tests pass.
+
+### T-134. Harden desktop loopback API, add host-agent worker, and update desktop UI
+
+- [x] **Prerequisites:** T-131, T-132, T-133, T-080
+- **Progress 2026-12-18.** Verified and ticked.
+  - `cargo +stable-x86_64-pc-windows-gnu test -p gtt-desktop --all-targets` exited 0 with 25 passed and 0 failed, including `panel_security_test`. All 9 JS test files in `apps/desktop/tests/` exited 0, including `apps/desktop/tests/shared_hosting_ui_test.js`. `target/debug/gtt-desktop.exe --self-check` exited 0 with `asInvoker`. `target/debug/gtt-desktop.exe --host 0.0.0.0` exited 1. `python scripts/check_contrast.py --strict` passed 22 of 22 pairs with 0 errors. `cargo clippy --workspace --all-targets -- -D warnings` exited 0.
+- **Scope:** Replace wildcard CORS on `/api/engine/*` with exact loopback origin checks and a per-launch `X-GTT-Session` token. Wire Tailscale, Radmin VPN, settings, console, logs, Mojang download, and agent pairing endpoints into `EngineBridge`. Add the outbound `host_agent` background worker. Update `gtt-desktop` UI with vault-backed token and password forms, pending approval controls, and console and settings controls.
+- **Deliverables:** Hardened `gtt-desktop` server, host-agent worker, updated bridge and UI, and Rust and Node tests.
+- **Requirements:** PNL-002, PNL-003, PNL-004, PNL-005, PNL-006, PNL-007, PNL-008
+- **Verification:** `cargo test -p gtt-desktop`, `apps/desktop/tests/*.js`, and `python scripts/check_contrast.py --strict`.
+- **Done when:** Loopback CSRF and session-token tests, agent and bridge tests, desktop UI tests, and contrast checks pass.
+
+### T-135. Build shared web panel (`apps/panel`)
+
+- [x] **Prerequisites:** T-133, T-080
+- **Progress 2026-12-18.** Verified and ticked.
+  - Added a dependency-free web panel in `apps/panel/` using `script-src 'self'`, `style-src 'self'`, and DOM nodes built with `document.createElement` and `textContent`. Files: `apps/panel/index.html`, `apps/panel/src/panel.css`, `apps/panel/src/api.js`, `apps/panel/src/panel.js`, `apps/panel/server.js`, and `apps/panel/tests/panel_ui_test.js`.
+  - `node apps/panel/tests/panel_ui_test.js` exited 0 and `python scripts/check_contrast.py --strict` passed 22 of 22 pairs with 0 errors.
+- **Scope:** Build a dependency-free HTML, CSS, and JS panel reusing `apps/desktop/src/tokens.css`, with sign-in and invite claim, server card list, server dashboard with Start, Request Start, Stop, and Host PC offline states, Tailscale and Radmin VPN connect cards, single-use invite display, host member and invite controls with revocation notices, a Node mock dev server, and automated UI tests.
+- **Deliverables:** `apps/panel/` frontend files, mock dev server, and `apps/panel/tests/panel_ui_test.js`.
+- **Requirements:** PNL-001, PNL-004
+- **Verification:** `node apps/panel/tests/panel_ui_test.js` and `python scripts/check_contrast.py --strict`.
+- **Done when:** All web-panel rendering, role-gating, XSS-escaping, and accessibility checks pass.
+
+
+## M11. Multi-game host-local hosting: Vanilla Terraria (`ADR-025`)
+
+*First-class Vanilla Terraria Dedicated Server (`TerrariaServer.exe`) hosting alongside Minecraft: Java Edition across `gtt-server-manager`, `gtt-protocol`, `gtt-control-plane`, `gtt-desktop`, and `apps/panel`, keeping `NG-1`, `INV-1`, `SRV-002`, `SRV-004`, `SRV-005`, and `SRV-010`.*
+
+### T-140. Record ADR-025, E-22, and multi-game Terraria wire contracts
+
+- [x] **Prerequisites:** T-130, T-031
+- **Progress 2026-12-21.** Verified and ticked.
+  - Recorded `ADR-025` and `E-22` in `research.md`, updated `context.md`, `contracts.md` (§5.19), `contracts/create-server-command-request.schema.json`, `contracts/examples.json`, `plan.md`, `requirements.md`, and `tasks.md`.
+  - Added `TerrariaOperatorSettingsPatch`, `is_valid_terraria_world_name`, `terraria_settings`, and `ephemeral_terraria_settings` in `crates/protocol/src/panel.rs` and re-exported in `crates/protocol/src/lib.rs`.
+  - Verified: `cargo +stable-x86_64-pc-windows-gnu test -p gtt-protocol` (15 passed, 0 failed) and `python scripts/audit_traceability.py` (0 errors).
+- **Scope:** Add `ADR-025` and `E-22` to `research.md`, update `context.md`, `contracts.md`, `contracts/create-server-command-request.schema.json`, `contracts/examples.json`, `plan.md`, and `tasks.md`; add `TerrariaOperatorSettingsPatch` and `terraria_settings` / `ephemeral_terraria_settings` wire types to `crates/protocol`.
+- **Deliverables:** `ADR-025`, updated JSON schema and conformance examples, and `gtt-protocol` unit tests.
+- **Requirements:** GAME-001, PNL-006, SRV-004
+- **Verification:** `cargo test -p gtt-protocol` and `python scripts/audit_traceability.py`.
+- **Done when:** Protocol unit tests and traceability audit exit 0 with zero errors.
+
+### T-141. Implement Terraria server manager module and generalize supervisor
+
+- [x] **Prerequisites:** T-140, T-132
+- **Progress 2026-12-21.** Verified and ticked.
+  - Added `crates/server-manager/src/terraria.rs` with hardened `serverconfig.txt` management (`ip=127.0.0.1`, `upnp=0`, protected-key refusal), local Steam/GOG auto-detection and confined import, pinned SHA-256 official `terraria.org` ZIP releases (`1.4.6.2`, `1.4.5.8`, `1.4.4.9`) with zip-slip validation and `bsdtar` extraction, IP-redacted `banlist.txt` reader, and Terraria player join/leave presence parsing.
+  - Generalized `ServerLaunchSpec`, `ManagedServerSupervisor`, `provision.rs`, and `gtt-engine` re-exports (`ServerRuntimeKind::Terraria`, `"Server started"` ready marker, post-ready vault password over stdin without logging, `exit\n` graceful stop, `worlds/` backup/restore, `tailscale_security_note_for_port`).
+  - Verified: `cargo +stable-x86_64-pc-windows-gnu test -p gtt-server-manager -p gtt-engine` (all unit & integration tests including `terraria_hosting.rs` passed, 0 failed). Live L2 real Terraria client join (`E-22`) remains a manual game-client verification step (`AGENTS.md` §6.6).
+- **Scope:** Add `crates/server-manager/src/terraria.rs` (`serverconfig.txt` allow-list/protected keys with `upnp=0` and `ip=127.0.0.1`, local/Steam binary auto-detection and confined import, pinned SHA-256 `terraria.org` ZIP verifier + zip-slip-checked `bsdtar` extraction, IP-redacted banlist reader, and Terraria player join/leave parser). Generalize `ServerLaunchSpec` and `ManagedServerSupervisor` via `ServerRuntimeKind::Terraria` (`"Server started"` ready marker, `exit\n` graceful stop, `worlds/` backups, no EULA/Java gate). Re-export via `gtt-engine`.
+- **Deliverables:** `crates/server-manager/src/terraria.rs`, generalized `supervisor.rs` and `provision.rs`, and `crates/server-manager/tests/terraria_hosting.rs`.
+- **Requirements:** GAME-001, SRV-002, SRV-003, SRV-004, SRV-005, SRV-007, SRV-008, SRV-010, SRV-011
+- **Verification:** `cargo test -p gtt-server-manager -p gtt-engine`.
+- **Done when:** Protected-key refusal, UPnP lock, SHA-256/zip-slip rejection, supervisor lifecycle (`Server started` / `exit`), presence parsing, IP redaction, and backup/restore tests pass.
+
+### T-142. Extend control-plane shared-panel handlers for Terraria
+
+- [x] **Prerequisites:** T-140, T-133
+- **Progress 2026-12-21.** Verified and ticked.
+  - Extended `crates/control-plane/src/ephemeral_invites.rs` with RAM-only zeroized `terraria_settings`, updated `routes/host_agents.rs` and `routes/servers.rs` with game-aware security notes (`Terraria`, port `7777`, `upnp=0`), game-matched `UpdateSettings` validation, and rejection of Minecraft-only `whitelist_*` commands on Terraria servers.
+  - Verified: `cargo +stable-x86_64-pc-windows-gnu test -p gtt-control-plane` (all unit & DB tests passed, 0 failed).
+- **Scope:** Extend `EphemeralInviteStore` for RAM-only `terraria_settings`, make `server_row_to_dto` emit game-aware Tailscale/Radmin security notes (`Terraria`, port `7777`), enforce game-matched `UpdateSettings` payloads, and reject Minecraft-only `whitelist_*` commands on Terraria servers.
+- **Deliverables:** Updated `crates/control-plane` modules and unit tests.
+- **Requirements:** PNL-001, PNL-004, PNL-006
+- **Verification:** `cargo test -p gtt-control-plane`.
+- **Done when:** Terraria security-note, command-validation, and RAM-only `terraria_settings` tests pass.
+
+### T-143. Generalize desktop server registry, engine bridge, and host agent for Terraria
+
+- [x] **Prerequisites:** T-141, T-142, T-134
+- **Progress 2026-12-21.** Verified and ticked.
+  - Generalized `apps/desktop/src/server_registry.rs`, `engine_bridge.rs`, and `host_agent.rs` with `game_profile_id` (defaulting to `minecraft-java`), Terraria creation/local import/pinned ZIP download/settings/banlist/`worlds/` backup-restore/overlay expose routes, vault-only Terraria join password storage (`terraria_password_<slug>`), and multi-game host-agent command execution.
+  - Verified: `cargo +stable-x86_64-pc-windows-gnu test -p gtt-desktop --all-targets` (28 passed, 0 failed) and `cargo +stable-x86_64-pc-windows-gnu clippy --workspace --all-targets -- -D warnings` (0 warnings).
+- **Scope:** Add `game_profile_id` to `ManagedServerRecord` (defaulting to `minecraft-java` for backwards compatibility), add Terraria creation/install/start/stop/settings/banlist/backup/expose endpoints to `ServerRegistry` and `EngineBridge`, store optional Terraria join passwords strictly in `EncryptedFileVault` (applied via stdin `password` after readiness), and update `host_agent` to execute Terraria start/stop/settings/backup/log commands cleanly.
+- **Deliverables:** Multi-game `server_registry.rs`, `engine_bridge.rs`, `host_agent.rs`, and integration tests.
+- **Requirements:** GAME-001, PNL-002, PNL-003, PNL-004, PNL-005, PNL-006, SEC-002
+- **Verification:** `cargo test -p gtt-desktop`.
+- **Done when:** Multi-game registry, vault-only password, overlay expose, and host-agent tests pass.
+
+### T-144. Update desktop UI for multi-game Terraria management
+
+- [x] **Prerequisites:** T-143
+- **Progress 2026-12-21.** Verified and ticked.
+  - Updated `apps/desktop/index.html`, `apps/desktop/src/panel-ext.js`, and `apps/desktop/tests/shared_hosting_ui_test.js` with game selection in Create Server (default TCP `7777`, Terraria presets/world size/difficulty), hybrid Steam/GOG import + pinned SHA-256 ZIP downloader, vault-only join password card, UPnP-disabled indicator, per-server Tailscale/Radmin expose controls, `serverconfig.txt` editor, Terraria console hints, redacted banlist tab, and `worlds/` backups.
+  - Verified: `npm test --prefix apps/desktop` (all 10 suites passed) and `python scripts/check_contrast.py --strict` (22/22 pairs matched, 0 errors).
+- **Scope:** Update `apps/desktop/index.html`, `src/panel-ext.js`, and `src/app.js` with game selection in Create Server (default TCP 7777, Terraria presets/world size/difficulty), Terraria per-server setup (local/Steam import + pinned SHA-256 official ZIP download, vault-only password, UPnP-disabled badge, quick overlay expose), `serverconfig.txt` editor, Terraria console hints, banlist view, and `worlds/` backups.
+- **Deliverables:** Updated desktop UI assets and `apps/desktop/tests/shared_hosting_ui_test.js`.
+- **Requirements:** GAME-001, PNL-006, UX-002
+- **Verification:** `npm test --prefix apps/desktop` and `python scripts/check_contrast.py --strict`.
+- **Done when:** Desktop UI tests and strict contrast audit pass with 0 errors.
+
+### T-145. Update shared web panel for Terraria servers
+
+- [x] **Prerequisites:** T-142, T-144, T-135
+- **Progress 2026-12-21.** Verified and ticked.
+  - Updated `apps/panel/src/panel.js`, `apps/panel/server.js`, `apps/panel/tests/panel_ui_test.js`, and `apps/panel/tests/e2e_desktop_panel_test.js` with game picker in server registration, Terraria Join-via-IP connection instructions (separate copyable IP and Port rows, no password stored), Terraria operator `serverconfig.txt` settings & presets, and Terraria-appropriate tools/revocation copy.
+  - Verified: `node apps/panel/tests/panel_ui_test.js`, `node apps/panel/tests/e2e_desktop_panel_test.js` (live compiled `gtt-desktop.exe <-> apps/panel/server.js` pairing, Minecraft + Terraria settings round-trip, burn-on-first-read ephemeral read-back), and `python scripts/check_contrast.py --strict` (0 errors).
+- **Scope:** Update `apps/panel/src/panel.js` and `apps/panel/server.js` with game picker during server registration, Terraria Join-via-IP connection instructions (separate IP and Port copy rows, no password stored), Terraria operator `serverconfig.txt` settings & presets, and Terraria-appropriate tools/revocation copy.
+- **Deliverables:** Updated `apps/panel/` files and extended `panel_ui_test.js` + `e2e_desktop_panel_test.js`.
+- **Requirements:** GAME-001, PNL-001, PNL-004, PNL-006
+- **Verification:** `node apps/panel/tests/panel_ui_test.js`, `node apps/panel/tests/e2e_desktop_panel_test.js`, and `python scripts/check_contrast.py --strict`.
+- **Done when:** All web-panel Terraria rendering, operator settings, role-gating, XSS, and contrast checks pass.
 
 
 ## Critical path

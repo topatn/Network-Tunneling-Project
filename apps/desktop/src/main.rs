@@ -12,12 +12,16 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use gtt_desktop::engine_bridge::EngineBridge;
-use gtt_desktop::http_server::{read_http_request, HttpReadError};
+use gtt_desktop::http_server::{
+    generate_session_token, inject_session_meta, is_allowed_loopback_origin, read_http_request,
+    verify_session_token, HttpReadError,
+};
 use gtt_desktop::packaging::{
     verify_manifest_as_invoker, PerUserInstaller, PerUserPaths, UninstallOptions, Uninstaller,
     WebView2Probe, APPLICATION_MANIFEST_XML,
@@ -27,6 +31,7 @@ const INDEX_HTML: &str = include_str!("../index.html");
 const TOKENS_CSS: &str = include_str!("tokens.css");
 const APP_CSS: &str = include_str!("app.css");
 const APP_JS: &str = include_str!("app.js");
+const PANEL_EXT_JS: &str = include_str!("panel-ext.js");
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2)
@@ -44,7 +49,11 @@ fn main() -> ExitCode {
             eprintln!("[ERROR] Self-check failed: {e}");
             return ExitCode::FAILURE;
         }
-        if INDEX_HTML.is_empty() || TOKENS_CSS.is_empty() || APP_CSS.is_empty() || APP_JS.is_empty()
+        if INDEX_HTML.is_empty()
+            || TOKENS_CSS.is_empty()
+            || APP_CSS.is_empty()
+            || APP_JS.is_empty()
+            || PANEL_EXT_JS.is_empty()
         {
             eprintln!("[ERROR] Self-check failed: embedded UI assets are empty");
             return ExitCode::FAILURE;
@@ -136,6 +145,18 @@ fn main() -> ExitCode {
         }
     }
 
+    let no_open = args.iter().any(|a| a == "--no-open" || a == "--headless");
+    let allow_lan_ui = args.iter().any(|a| a == "--allow-lan-ui");
+    let bind_host = flag_value(&args, "--host").unwrap_or("127.0.0.1");
+    let target_port: Option<u16> = flag_value(&args, "--port").and_then(|p| p.parse().ok());
+
+    if !matches!(bind_host, "127.0.0.1" | "localhost" | "::1") && !allow_lan_ui {
+        eprintln!(
+            "[ERROR] Refusing to bind desktop shell to non-loopback host '{bind_host}' without --allow-lan-ui (PNL-008)."
+        );
+        return ExitCode::FAILURE;
+    }
+
     // 5. Initialize EngineBridge coordinator (`T-070`, `T-073`, `contracts.md` §13)
     let bridge = match EngineBridge::new() {
         Ok(b) => Arc::new(b),
@@ -144,10 +165,6 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-
-    let no_open = args.iter().any(|a| a == "--no-open" || a == "--headless");
-    let bind_host = flag_value(&args, "--host").unwrap_or("127.0.0.1");
-    let target_port: Option<u16> = flag_value(&args, "--port").and_then(|p| p.parse().ok());
 
     // Bind listener (try target port, then 5173..=5180, then auto-assigned 0)
     let listener = match target_port {
@@ -189,6 +206,8 @@ fn main() -> ExitCode {
 
     let port = local_addr.port();
     let url = format!("http://{bind_host}:{port}");
+    let session_token = Arc::new(generate_session_token());
+    let agent_stop = bridge.start_host_agent_worker();
 
     println!("\n======================================================");
     println!(" Game Tunnel Tooling (GTT) Desktop Shell Running!     ");
@@ -210,8 +229,9 @@ fn main() -> ExitCode {
         match stream_res {
             Ok(stream) => {
                 let bridge_clone = Arc::clone(&bridge);
+                let token_clone = Arc::clone(&session_token);
                 thread::spawn(move || {
-                    handle_connection(stream, &bridge_clone);
+                    handle_connection(stream, &bridge_clone, port, &token_clone);
                 });
             }
             Err(e) => {
@@ -220,10 +240,16 @@ fn main() -> ExitCode {
         }
     }
 
+    agent_stop.store(true, Ordering::Relaxed);
     ExitCode::SUCCESS
 }
 
-fn handle_connection(mut stream: TcpStream, bridge: &EngineBridge) {
+fn handle_connection(
+    mut stream: TcpStream,
+    bridge: &EngineBridge,
+    bound_port: u16,
+    session_token: &str,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
@@ -252,20 +278,60 @@ fn handle_connection(mut stream: TcpStream, bridge: &EngineBridge) {
     let method = req.method.as_str();
     let clean_path = req.path.as_str();
 
-    // 1. Dispatch Engine API endpoints (`/api/engine/*`, `contracts.md` §13)
+    // 1. Dispatch Engine API endpoints (`/api/engine/*`, `contracts.md` §13, `PNL-008`)
     if clean_path.starts_with("/api/engine") {
+        let origin_ref = req.origin.as_deref();
+        if !is_allowed_loopback_origin(origin_ref, bound_port) {
+            let msg = b"{\"error\":\"origin not allowed\"}";
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                msg.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.write_all(msg);
+            return;
+        }
+        let cors_header = match origin_ref {
+            Some(origin) => format!(
+                "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-GTT-Session\r\n"
+            ),
+            None => String::new(),
+        };
+        if method == "OPTIONS" {
+            let resp = format!(
+                "HTTP/1.1 204 No Content\r\n{cors_header}X-Content-Type-Options: nosniff\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if !verify_session_token(req.session_token.as_deref(), session_token) {
+            let msg = b"{\"error\":\"missing or invalid X-GTT-Session token\"}";
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n{cors_header}X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                msg.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            if method != "HEAD" {
+                let _ = stream.write_all(msg);
+            }
+            return;
+        }
         let (status, content_type, body) =
             bridge.handle_http_request(method, clean_path, &req.body);
         let status_text = match status {
             200 => "OK",
+            201 => "Created",
             204 => "No Content",
             400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
+            502 => "Bad Gateway",
             _ => "Internal Server Error",
         };
         let content_len = body.len();
         let header = format!(
-            "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\n{cors_header}X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
         );
         let _ = stream.write_all(header.as_bytes());
         if method != "HEAD" {
@@ -281,11 +347,24 @@ fn handle_connection(mut stream: TcpStream, bridge: &EngineBridge) {
     }
 
     // 2. Dispatch embedded static frontend assets
+    if matches!(clean_path, "/" | "/index.html") {
+        let rendered = inject_session_meta(INDEX_HTML, session_token);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            rendered.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        if method == "GET" {
+            let _ = stream.write_all(rendered.as_bytes());
+        }
+        return;
+    }
+
     let (content_type, body) = match clean_path {
-        "/" | "/index.html" => ("text/html; charset=utf-8", INDEX_HTML),
         "/src/tokens.css" => ("text/css; charset=utf-8", TOKENS_CSS),
         "/src/app.css" => ("text/css; charset=utf-8", APP_CSS),
         "/src/app.js" => ("application/javascript; charset=utf-8", APP_JS),
+        "/src/panel-ext.js" => ("application/javascript; charset=utf-8", PANEL_EXT_JS),
         _ => {
             let response = "HTTP/1.1 404 Not Found\r\nContent-Length: 13\r\n\r\n404 Not Found";
             let _ = stream.write_all(response.as_bytes());
@@ -295,7 +374,7 @@ fn handle_connection(mut stream: TcpStream, bridge: &EngineBridge) {
 
     let content_len = body.len();
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     );
 
     let _ = stream.write_all(header.as_bytes());

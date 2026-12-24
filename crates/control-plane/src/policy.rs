@@ -444,3 +444,182 @@ pub fn suspended_user_may(operation: Operation) -> bool {
             | Operation::ClaimInvitation
     )
 }
+
+/// Shared web panel operations (`ADR-024`, `PNL-001`, `PNL-004`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelOperation {
+    /// Register a new host agent (`POST /v1/host-agents`).
+    RegisterHostAgent,
+    /// Create a shared server (`POST /v1/servers`).
+    CreateServer,
+    /// List owned and joined servers (`GET /v1/servers`).
+    ListServers,
+    /// View one shared server (`GET /v1/servers/{id}`).
+    ViewServer,
+    /// Update or delete a shared server (`PATCH`/`DELETE /v1/servers/{id}`).
+    ManageServer,
+    /// Create/revoke invites or manage members (`POST`/`PATCH`/`DELETE`).
+    ManageMembers,
+    /// Claim a `gtt_sinv_...` invite as an authenticated friend (`ADR-007` G3).
+    ClaimServerInvite,
+    /// Request `start_server` on a shared server.
+    RequestStartServer,
+    /// Request `stop_server` on a shared server.
+    RequestStopServer,
+    /// Request a one-shot Tailscale node-share invite (`mint_tailscale_invite`).
+    RequestTailscaleInvite,
+    /// Execute operator commands (backups, safe settings, whitelist, redacted log fetch).
+    OperateServer,
+    /// Approve or reject a pending command (owner only).
+    ApproveCommand,
+    /// Poll a command's status (requester or owner).
+    ViewCommand,
+    /// Host-agent heartbeat / command poll / command complete.
+    AgentInternal,
+}
+
+/// Target ownership and caller membership role for [`decide_panel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelTarget<'a> {
+    /// Collection or secret-addressed route (`RegisterHostAgent`, `CreateServer`, `ListServers`, `ClaimServerInvite`).
+    None,
+    /// A specific shared server. `owner: None` covers both "absent" and "not visible to caller".
+    SharedServer {
+        /// Server owner UUID, if visible.
+        owner: Option<&'a Uuid>,
+        /// Caller's active membership role if not the owner (`None` for non-members and owners).
+        member_role: Option<gtt_protocol::ServerMemberRole>,
+    },
+    /// A command owned by `server_owner` and requested by `requested_by`.
+    ServerCommand {
+        /// Server owner UUID, if visible.
+        server_owner: Option<&'a Uuid>,
+        /// Original requester UUID, if visible.
+        requested_by: Option<&'a Uuid>,
+    },
+    /// A host-agent resource belonging to `agent_id`.
+    HostAgent {
+        /// Agent UUID.
+        agent_id: Option<&'a Uuid>,
+    },
+}
+
+/// Authenticated actor calling a shared web panel or host-agent endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelActor {
+    /// Unauthenticated caller.
+    Anonymous,
+    /// Authenticated user (`users` row).
+    User {
+        /// User UUID.
+        id: Uuid,
+        /// Account status.
+        status: UserStatus,
+    },
+    /// Registered host PC agent (`host_agents` row).
+    HostAgent {
+        /// Agent UUID.
+        id: Uuid,
+    },
+}
+
+/// Authorize a shared web panel operation while strictly preserving the `not_found` no-leak rule:
+/// non-members and absent servers always receive identical `ErrorCode::NotFound`; only callers
+/// who can see the server receive `ErrorCode::Forbidden` on a capability failure.
+pub fn decide_panel(
+    actor: PanelActor,
+    operation: PanelOperation,
+    target: PanelTarget<'_>,
+) -> Decision {
+    if matches!(actor, PanelActor::Anonymous) {
+        return Decision::Deny(ErrorCode::Unauthenticated);
+    }
+
+    // Host-agent internal routes accept only the matching host agent.
+    if matches!(operation, PanelOperation::AgentInternal) {
+        return match (actor, target) {
+            (
+                PanelActor::HostAgent { id: mine },
+                PanelTarget::HostAgent {
+                    agent_id: Some(target_id),
+                },
+            ) if mine == *target_id => Decision::Allow,
+            (PanelActor::HostAgent { .. }, _) => Decision::Deny(ErrorCode::NotFound),
+            _ => Decision::Deny(ErrorCode::Forbidden),
+        };
+    }
+
+    let PanelActor::User { id: caller, status } = actor else {
+        return Decision::Deny(ErrorCode::Forbidden);
+    };
+
+    // Visibility first (before suspended status or capability).
+    let (is_owner, member_role) = match target {
+        PanelTarget::None => (false, None),
+        PanelTarget::SharedServer { owner, member_role } => match owner {
+            None => return Decision::Deny(ErrorCode::NotFound),
+            Some(owner_id) if *owner_id == caller => (true, None),
+            Some(_) if member_role.is_some() => (false, member_role),
+            Some(_) => return Decision::Deny(ErrorCode::NotFound),
+        },
+        PanelTarget::ServerCommand {
+            server_owner,
+            requested_by,
+        } => match (server_owner, requested_by) {
+            (Some(owner_id), _) if *owner_id == caller => (true, None),
+            (Some(_), Some(req_id)) if *req_id == caller => (false, None),
+            _ => return Decision::Deny(ErrorCode::NotFound),
+        },
+        PanelTarget::HostAgent { .. } => return Decision::Deny(ErrorCode::NotFound),
+    };
+
+    if status == UserStatus::Suspended
+        && !matches!(
+            operation,
+            PanelOperation::ListServers
+                | PanelOperation::ViewServer
+                | PanelOperation::RequestStopServer
+                | PanelOperation::ViewCommand
+                | PanelOperation::ManageMembers
+                | PanelOperation::ManageServer
+        )
+    {
+        return Decision::Deny(ErrorCode::Forbidden);
+    }
+
+    match operation {
+        PanelOperation::RegisterHostAgent
+        | PanelOperation::CreateServer
+        | PanelOperation::ListServers
+        | PanelOperation::ClaimServerInvite
+        | PanelOperation::ViewServer
+        | PanelOperation::RequestTailscaleInvite
+        | PanelOperation::ViewCommand => Decision::Allow,
+        PanelOperation::ManageServer
+        | PanelOperation::ManageMembers
+        | PanelOperation::ApproveCommand => {
+            if is_owner {
+                Decision::Allow
+            } else {
+                Decision::Deny(ErrorCode::Forbidden)
+            }
+        }
+        PanelOperation::RequestStartServer | PanelOperation::RequestStopServer => {
+            if is_owner
+                || member_role.is_some_and(gtt_protocol::ServerMemberRole::can_control_power)
+            {
+                Decision::Allow
+            } else {
+                Decision::Deny(ErrorCode::Forbidden)
+            }
+        }
+        PanelOperation::OperateServer => {
+            if is_owner || member_role.is_some_and(gtt_protocol::ServerMemberRole::can_operate) {
+                Decision::Allow
+            } else {
+                Decision::Deny(ErrorCode::Forbidden)
+            }
+        }
+        PanelOperation::AgentInternal => Decision::Deny(ErrorCode::Forbidden),
+    }
+}

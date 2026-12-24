@@ -7,10 +7,14 @@
 
 pub mod api_client;
 pub mod diagnostics;
+pub mod https_transport;
 pub mod lifecycle;
+pub mod overlay_forwarder;
 pub mod probe;
+pub mod radmin;
 pub mod session;
 pub mod tailscale;
+pub mod tailscale_api;
 pub mod target_policy;
 pub mod tcp;
 pub mod udp;
@@ -34,18 +38,46 @@ pub use diagnostics::{
     REDACTED_IP_MARKER, REDACTED_PAYLOAD_MARKER, REDACTED_SECRET_MARKER, REDACTED_TOKEN_MARKER,
 };
 pub use gtt_server_manager::{
-    minecraft_java_acquisition_record, parse_java_major_version, parse_msmp_player_notification,
-    provisionable_with_minecraft_java, validate_java_version_output, AcquisitionRecord,
-    ArtifactSource, ConfirmedPresenceSnapshot, DataPaths, Digest, GeneratedConfig,
-    ManagedServerError, ManagedServerState, ManagedServerStatusSnapshot, ManagedServerSupervisor,
-    MsmpPlayerNotification, ProvisionableSet, ServerConfigRequest, ServerLaunchSpec,
-    CONFIRMED_PRESENCE_LABEL, DEFAULT_MAX_CRASH_RESTARTS, MINECRAFT_JAVA_EULA_MARKER,
-    MINECRAFT_JAVA_OFFICIAL_SHA256, MINECRAFT_JAVA_PROFILE_ID, MINECRAFT_JAVA_READY_MARKER,
+    active_terraria_world_file, build_terraria_official_url, compute_file_sha256,
+    detect_local_terraria_installs, detect_local_terraria_worlds, detect_terraria_worlds_in_dirs,
+    find_pinned_terraria_release, format_terraria_config_path, import_local_terraria_binary,
+    import_terraria_world, is_allowed_mojang_url, is_allowed_terraria_url,
+    is_valid_minecraft_username, is_valid_server_slug, is_valid_terraria_world_name,
+    minecraft_java_acquisition_record, normalize_terraria_config_paths, parse_java_major_version,
+    parse_msmp_player_notification, parse_release_manifest, parse_steam_library_paths,
+    parse_terraria_player_event, parse_version_server_artifact, patch_minecraft_settings,
+    patch_terraria_settings, pinned_terraria_releases, provisionable_default,
+    provisionable_with_minecraft_java, read_minecraft_settings, read_terraria_banlist,
+    read_terraria_port, read_terraria_settings, read_whitelist, redact_log_ips,
+    rewrite_terraria_port, safe_terraria_world_filename, sync_terraria_world,
+    terraria_acquisition_record, validate_java_version_output, validate_terraria_zip_entries,
+    verify_and_extract_terraria_zip, verify_and_install_sha1, write_baseline_terraria_config,
+    AcquisitionRecord, ArtifactSource, ConfirmedPresenceSnapshot, DataPaths, Digest,
+    GeneratedConfig, IdleDecision, IdleShutdownConfig, IdleTracker, ManagedServerError,
+    ManagedServerState, ManagedServerStatusSnapshot, ManagedServerSupervisor, MinecraftSettings,
+    MojangError, MojangServerArtifact, MojangVersionSummary, MsmpPlayerNotification,
+    ProvisionableSet, ServerConfigRequest, ServerLaunchSpec, ServerRuntimeKind, SettingsError,
+    TerrariaBanEntry, TerrariaDetectedWorld, TerrariaError, TerrariaImportedWorld,
+    TerrariaInstalledBinary, TerrariaPlayerEvent, TerrariaReleaseEntry, TerrariaSettings,
+    TerrariaSyncDirection, TerrariaSyncOutcome, TerrariaSyncResult, WhitelistEntry,
+    ALLOWED_TERRARIA_LANGUAGES, CONFIRMED_PRESENCE_LABEL, DEFAULT_MAX_CRASH_RESTARTS,
+    EDITABLE_TERRARIA_KEYS, MAX_CONSOLE_COMMAND_BYTES, MAX_DETECTED_TERRARIA_WORLDS,
+    MAX_MANIFEST_BYTES, MAX_SERVER_JAR_BYTES, MAX_TERRARIA_BANLIST_ENTRIES, MAX_TERRARIA_EXE_BYTES,
+    MAX_TERRARIA_WORLD_BYTES, MAX_TERRARIA_ZIP_BYTES, MAX_TERRARIA_ZIP_ENTRIES,
+    MAX_VERSION_JSON_BYTES, MINECRAFT_JAVA_EULA_MARKER, MINECRAFT_JAVA_OFFICIAL_SHA256,
+    MINECRAFT_JAVA_PROFILE_ID, MINECRAFT_JAVA_READY_MARKER, MOJANG_VERSION_MANIFEST_URL,
+    PROTECTED_TERRARIA_KEYS, TERRARIA_DEFAULT_PORT, TERRARIA_OFFICIAL_DOWNLOAD_PREFIX,
+    TERRARIA_PROFILE_ID, TERRARIA_READY_MARKER, TERRARIA_STOP_COMMAND,
 };
+pub use https_transport::{download_https_to_file, ProcessHttpsTransport};
 pub use lifecycle::{
     EngineEvent, EngineLifecycle, EngineStatusSnapshot, PlayersSeenSnapshot,
     ProvisionableProfileEntry, PublicMappingEndpoint, SessionConnectivityMode,
     MAX_BUFFERED_ENGINE_EVENTS, OBSERVED_TRAFFIC_LABEL,
+};
+pub use overlay_forwarder::{
+    BoundOverlayMapping, OverlayBindMode, OverlayForwarderError, OverlayForwarderMetrics,
+    OverlayTcpForwarder, MAX_OVERLAY_PEERS_TRACKED,
 };
 pub use probe::{
     build_mc_java_slp_handshake_and_status_request, build_mc_java_slp_ping_request,
@@ -57,16 +89,27 @@ pub use probe::{
     MAX_MC_SLP_HOST_BYTES, MAX_MC_SLP_STATUS_BYTES, MC_JAVA_QUERY_HANDSHAKE_REQUEST,
     RAKNET_OFFLINE_MAGIC, SOURCE_A2S_INFO_REQUEST,
 };
+pub use radmin::{
+    is_radmin_ipv4, parse_netsh_ipv4_addresses, RadminBindMode, RadminDetector, RadminError,
+    RadminForwarder, RadminNodeStatus, RadminShareEndpoint, StaticRadminDetector,
+    WindowsRadminDetector, DEFAULT_RADMIN_CLI_TIMEOUT, MAX_RADMIN_OUTPUT_BYTES,
+    RADMIN_FLAT_LAN_SECURITY_NOTE,
+};
 pub use session::{
     EngineTunnelSession, DEFAULT_DEGRADED_RTT_THRESHOLD_MS, DEFAULT_MAX_RECONNECT_ATTEMPTS,
 };
 pub use tailscale::{
-    is_tailscale_ipv4, is_tailscale_ipv6, parse_tailscale_status_json, CliTailscaleDetector,
-    StaticTailscaleDetector, TailscaleBackendState, TailscaleBindMode, TailscaleDetector,
-    TailscaleError, TailscaleForwarderMetrics, TailscaleNodeShareForwarder, TailscaleNodeStatus,
+    generate_shared_acl_snippet, is_tailscale_ipv4, is_tailscale_ipv6, parse_tailscale_status_json,
+    tailscale_security_note_for_port, CliTailscaleDetector, StaticTailscaleDetector,
+    TailscaleBackendState, TailscaleBindMode, TailscaleDetector, TailscaleError,
+    TailscaleForwarderMetrics, TailscaleNodeShareForwarder, TailscaleNodeStatus,
     TailscaleShareEndpoint, DEFAULT_TAILSCALE_CLI_TIMEOUT, MAX_TAILSCALE_PEERS_TRACKED,
     MAX_TAILSCALE_STATUS_JSON_BYTES, TAILSCALE_ADMIN_MACHINES_URL,
     TAILSCALE_NODE_SHARE_SECURITY_NOTE,
+};
+pub use tailscale_api::{
+    TailscaleApiClient, TailscaleApiError, TailscaleDeviceInvite, TAILSCALE_API_BASE_URL,
+    TAILSCALE_API_CONNECT_TIMEOUT, TAILSCALE_API_MAX_RESPONSE_BYTES, TAILSCALE_API_REQUEST_TIMEOUT,
 };
 pub use target_policy::{
     configure_mappings, is_sensitive_local_port, validate_mapping_target, DialRefusalReason,

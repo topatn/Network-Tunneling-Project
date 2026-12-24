@@ -17,6 +17,7 @@ pub mod cleanup;
 pub mod entities;
 pub mod invariants;
 pub mod ops;
+pub mod panel;
 pub mod profile;
 pub mod relay;
 pub mod sharing;

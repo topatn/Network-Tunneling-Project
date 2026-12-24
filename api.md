@@ -27,6 +27,21 @@ Legend — Auth: **user** = access token; **none** = unauthenticated; **relay** 
 | 15 | GET | `/v1/tunnels/{id}/admissions` | user | owner | no | none | 200 | §5.13 |
 | 16 | DELETE | `/v1/admissions/{id}` | user | owner of the tunnel | natural | none | 204 | §5.13 |
 | 17 | GET | `/v1/tunnels/{id}/usage` | user | owner | no | none | 200 | §5.14 |
+| 30 | POST | `/v1/host-agents` | user | active account | no | `{label, os_family}` | 201 | §5.15 |
+| 31 | POST | `/v1/servers` | user | active account, owns agent | no | `create-shared-server-request` | 201 | §5.16 |
+| 32 | GET | `/v1/servers` | user | owned or member | no | none | 200 | §5.16 |
+| 33 | GET | `/v1/servers/{id}` | user | owner or member (`not_found` else) | no | none | 200 | §5.16 |
+| 34 | PATCH | `/v1/servers/{id}` | user | owner | no | `{display_name?, transport_mode?, approval_mode?, radmin_network_name?, max_players?, idle_shutdown_minutes?}` | 200 | §5.16 |
+| 35 | DELETE | `/v1/servers/{id}` | user | owner | natural | none | 204 | §5.16 |
+| 36 | POST | `/v1/servers/{id}/invites` | user | owner | no | `{granted_role, max_claims, expires_in_seconds}` | 201 | §5.17 |
+| 37 | DELETE | `/v1/servers/{id}/invites/{invite_id}` | user | owner | natural | none | 204 | §5.17 |
+| 38 | POST | `/v1/server-invites/claim` | user | valid unexpired unrevoked secret | no | `{secret}` | 200 | §5.17 |
+| 39 | GET | `/v1/servers/{id}/members` | user | owner | no | none | 200 | §5.18 |
+| 40 | PATCH | `/v1/servers/{id}/members/{user_id}` | user | owner | no | `{role}` | 200 | §5.18 |
+| 41 | DELETE | `/v1/servers/{id}/members/{user_id}` | user | owner | natural | none | 204 | §5.18 |
+| 42 | POST | `/v1/servers/{id}/commands` | user | owner or permitted member | yes | `create-server-command-request` | 202 | §5.19 |
+| 43 | POST | `/v1/servers/{id}/commands/{cmd_id}/decision` | user | owner | no | `{approve}` | 200 | §5.19 |
+| 44 | GET | `/v1/servers/{id}/commands/{cmd_id}` | user | requester or owner | no | none | 200 | §5.19 |
 
 ## Guest route
 
@@ -42,6 +57,9 @@ Rows 15, 16, and 18 depend on guest source-IP admission (experiment E-13).
 |---|---|---|---|---|---|
 | 19 | GET | `/internal/v1/relays/{relay_id}/state` | relay | relay may access only its own id | §7 |
 | 20 | POST | `/internal/v1/relays/{relay_id}/report` | relay | relay may access only its own id | §7 |
+| 45 | POST | `/internal/v1/host-agents/heartbeat` | host_agent | own registered agent only | §7 |
+| 46 | GET | `/internal/v1/host-agents/commands/next` | host_agent | own registered agent only | §7 |
+| 47 | POST | `/internal/v1/host-agents/commands/{id}/complete` | host_agent | own registered agent only | §7 |
 
 ## Admin routes (`/admin/v1`)
 

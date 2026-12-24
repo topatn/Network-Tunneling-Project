@@ -30,6 +30,9 @@ const ENTITIES_SRC: &str = include_str!("../src/db/entities.rs");
 // `../../` is `crates/`. The migration is at the repository root.
 const MIGRATION_SRC: &str =
     include_str!("../../../migrations/20261018120000_initial_schema.up.sql");
+const PANEL_MIGRATION_SRC: &str =
+    include_str!("../../../migrations/20261218120000_shared_web_panel.up.sql");
+const PANEL_DB_SRC: &str = include_str!("../src/db/panel.rs");
 
 fn test_profile() -> ProfileSpec {
     ProfileSpec {
@@ -76,11 +79,16 @@ fn rejection_of(
 
 #[test]
 fn inv1_no_local_target_field_in_the_schema() {
-    // Passing case: the applied schema holds nothing that names a host-local target.
+    // Passing case: the applied schemas hold nothing that names a host-local target.
     assert_eq!(
         scan_for_local_targets(MIGRATION_SRC),
         Vec::<String>::new(),
-        "the migration names a host-local target field, which INV-1 forbids"
+        "the initial migration names a host-local target field, which INV-1 forbids"
+    );
+    assert_eq!(
+        scan_for_local_targets(PANEL_MIGRATION_SRC),
+        Vec::<String>::new(),
+        "the shared web panel migration names a host-local target field, which INV-1 forbids"
     );
 }
 
@@ -92,6 +100,11 @@ fn inv1_no_local_target_field_in_the_entity_types() {
         scan_for_local_targets(ENTITIES_SRC),
         Vec::<String>::new(),
         "an entity type names a host-local target field, which INV-1 forbids"
+    );
+    assert_eq!(
+        scan_for_local_targets(PANEL_DB_SRC),
+        Vec::<String>::new(),
+        "the panel DB module names a host-local target field, which INV-1 forbids"
     );
 }
 

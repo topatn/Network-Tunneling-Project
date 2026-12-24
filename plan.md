@@ -17,8 +17,10 @@
 | M7 — Automated testing, compatibility, security, performance | T-090–T-097 (8 tasks) | Gate G7: compatibility, security, network, performance, and failure-injection tests pass; compatibility results recorded per game. (Privacy tests run in M8 after retention jobs exist: T-098.) |
 | M8 — Packaging, observability, deployment, operations | T-098–T-110 (12 tasks) | Gate G8: staging environment passes exercises for deploy, rollback, backup, alerts, and updates. |
 | M9 — Release readiness | T-120–T-122 (3 tasks) | Gate G9: go/no-go review. |
+| M10. Shared web panel and dual overlay transport (`ADR-024`) | T-130 to T-135 (6 tasks) | Host-local shared web panel with Tailscale Node Sharing and Radmin VPN assisted mode for Minecraft Java passes automated checks. |
+| M11. Multi-game host-local hosting: Vanilla Terraria (`ADR-025`) | T-140 to T-145 (6 tasks) | Vanilla Terraria dedicated server hosting (hybrid local/Steam + pinned SHA-256 ZIP), UPnP/loopback hardening, overlay forwarding, desktop UI, and shared web panel pass automated checks. |
 
-Task counts are computed from `tasks.md` data. Total: 86 tasks, 117 requirements.
+Task counts are computed from `tasks.md` data. Total: 98 tasks, 125 requirements.
 
 ## Sequencing
 

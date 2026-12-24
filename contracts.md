@@ -155,6 +155,27 @@ Example request: `{"expires_in_seconds":3600,"max_claims":4}`
 ### 5.14 `GET /v1/tunnels/{id}/usage`
 - Success `200`: aggregated bytes and peak flows over a requested window. Check: owner only.
 
+### 5.15 `POST /v1/host-agents`
+- Register a host PC running `gtt-desktop` (`ADR-024`). Request: `{label, os_family}`.
+- Success `201`: `{id, label, os_family, agent_token, created_at}`. The plaintext `gtt_ha_...` token is returned **once** and stored only as its SHA-256 hash.
+
+### 5.16 `POST /v1/servers`, `GET /v1/servers`, `GET /v1/servers/{id}`, `PATCH /v1/servers/{id}`, `DELETE /v1/servers/{id}`
+- Manage host-local shared web panel server entries (`contracts/create-shared-server-request.schema.json`, `ADR-024`, `INV-1`).
+- Non-members and absent server IDs both return `404 not_found`.
+- Success `201` (`POST`): created `SharedServerDto`. Success `200` (`GET` list / `GET` single / `PATCH`): owned and joined servers, single server (including `host_online`, `effective_state`, and `connect`), or updated server. Success `204` (`DELETE`): soft-deleted, no body.
+
+### 5.17 `POST /v1/servers/{id}/invites`, `DELETE /v1/servers/{id}/invites/{invite_id}`, `POST /v1/server-invites/claim`
+- Create/revoke panel-membership invite links (`gtt_sinv_...`, owner only) and atomically claim one as an authenticated friend (`ADR-007` G3).
+- Success `201` (`POST` invite): `ServerInviteResponse` (plaintext secret returned once). Success `204` (`DELETE`): revoked. Success `200` (`POST` claim): granted membership and server summary.
+
+### 5.18 `GET /v1/servers/{id}/members`, `PATCH /v1/servers/{id}/members/{user_id}`, `DELETE /v1/servers/{id}/members/{user_id}`
+- List, change role (`viewer`, `starter`, `operator`), or revoke members on a shared server (owner only).
+- Success `200` (`GET` / `PATCH`): member list or updated member. Success `204` (`DELETE`): membership revoked.
+
+### 5.19 `POST /v1/servers/{id}/commands`, `POST /v1/servers/{id}/commands/{cmd_id}/decision`, `GET /v1/servers/{id}/commands/{cmd_id}`
+- Request a remote action (`start_server`, `stop_server`, `mint_tailscale_invite`, or `operator`/host-only `create_backup`, `update_settings`, `whitelist_add`, `whitelist_remove`, `fetch_logs`, `fetch_settings`; `contracts/create-server-command-request.schema.json`, supports `Idempotency-Key`), approve/reject a `pending_approval` command (owner only), or poll status. For `update_settings`, Minecraft: Java Edition servers supply `payload.settings` (`OperatorSettingsPatch`) and Vanilla Terraria servers supply `payload.terraria_settings` (`TerrariaOperatorSettingsPatch`, `ADR-025`); `whitelist_add` and `whitelist_remove` are restricted to Minecraft: Java Edition.
+- Success `202` (`POST` command): `queued` or `pending_approval` `ServerCommandDto`, or `409 conflict` when the host agent is offline. Success `200` (`POST` decision or `GET` status): updated `ServerCommandDto`. For `mint_tailscale_invite`, `gtt-control-plane` returns `ephemeral_tailscale_invite_url` at most once to `requested_by`, then deletes it from memory; for `fetch_logs`, `fetch_settings`, and operator summaries it similarly serves `ephemeral_log_lines`, `ephemeral_settings`, `ephemeral_terraria_settings`, and `ephemeral_summary` from RAM without persisting them in PostgreSQL.
+
 ## 6. Guest route (unauthenticated)
 
 ### `POST /v1/invitations/claim` **[E-13]**
@@ -172,6 +193,9 @@ Authenticated with the relay credential. A relay may act only on its own `relay_
 
 - `GET /internal/v1/relays/{relay_id}/state?cursor=<opaque>` — relay **pulls** changes: new or released reservations (public ports, tunnel ids, token verification keys by `kid`), admission adds/removals, relay drain flag. The relay polls; interval and resulting **revocation latency** are *(proposal)* and must be measured. Pull was chosen so relays need no inbound control port; the cost is that revocation is not instantaneous.
 - `POST /internal/v1/relays/{relay_id}/report` — health, capacity, and aggregated usage per allocation per interval, flow counts. The control plane upserts `usage_records`.
+- `POST /internal/v1/host-agents/heartbeat`. Authenticates with a `gtt_ha_...` bearer token (`ADR-024`, `contracts/host-agent-heartbeat-request.schema.json`). Updates `last_heartbeat_at` and each server's `runtime_state`, validated overlay address, and player count. Rejects any `INV-1` local-target field.
+- `GET /internal/v1/host-agents/commands/next`. Authenticates with a `gtt_ha_...` bearer token. Returns `pending_approval` items and dequeues `queued` commands with `FOR UPDATE SKIP LOCKED` for servers owned by that agent.
+- `POST /internal/v1/host-agents/commands/{id}/complete`. Authenticates with a `gtt_ha_...` bearer token. Marks a command `succeeded`, `rejected`, or `failed`. It may also pass an `https://login.tailscale.com/admin/invite/...` URL to the control plane's in-memory store.
 
 If the control plane is unreachable, the relay keeps serving existing allocations until their tokens or admissions expire, and accepts no new reservations.
 

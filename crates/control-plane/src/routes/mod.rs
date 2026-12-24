@@ -6,6 +6,8 @@
 
 pub mod admin;
 pub mod auth;
+pub mod host_agents;
 pub mod invitations;
 pub mod relay_internal;
+pub mod servers;
 pub mod tunnels;
