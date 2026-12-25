@@ -3417,6 +3417,25 @@ impl EngineBridge {
                         Err(e) => Self::json_err(400, &e),
                     }
                 }
+                ("POST", Some("tmodloader"), Some("mods"), Some("resync")) => {
+                    #[derive(Deserialize, Default)]
+                    struct Req {
+                        #[serde(default)]
+                        reenable_disabled: bool,
+                    }
+                    let req: Req = serde_json::from_slice(body).unwrap_or_default();
+                    match reg.resync_tmodloader_mods(slug, req.reenable_disabled) {
+                        Ok(result) => {
+                            let mods = reg.get_tmodloader_mods(slug).ok();
+                            Self::json_ok(serde_json::json!({
+                                "ok": true,
+                                "result": result,
+                                "mods": mods,
+                            }))
+                        }
+                        Err(e) => Self::json_err(400, &e),
+                    }
+                }
                 _ => Self::json_err(404, "not_found"),
             };
         }

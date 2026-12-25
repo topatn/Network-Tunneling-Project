@@ -160,6 +160,9 @@ pub struct TModLoaderDetectedInstall {
     pub dotnet_path: Option<String>,
     /// Detected .NET major version, if available.
     pub dotnet_major: Option<u16>,
+    /// Detected tModLoader `YYYY.M` version (e.g. `"2026.10"`), if parsed from `tModLoader.dll`.
+    #[serde(default)]
+    pub tmodloader_version: Option<String>,
     /// Discovery source label (e.g. `"Steam Library"`).
     pub source_label: String,
 }
@@ -205,6 +208,17 @@ pub struct TModLoaderDetectedModPack {
     pub source_label: String,
 }
 
+/// Parsed metadata from the binary header of a `.tmod` file (`TMOD` magic).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TModHeaderMeta {
+    /// tModLoader version the `.tmod` was built against (e.g. `"2026.10.3.1"` or `"9999.0"`).
+    pub built_tml_version: String,
+    /// Internal mod name stored inside the `.tmod` header (e.g. `"CalamityMod"`).
+    pub mod_name: String,
+    /// Mod version string stored inside the `.tmod` header (e.g. `"2.2.4"`).
+    pub mod_version: String,
+}
+
 /// Auto-detected local or Steam Workshop `.tmod` file available to stage into a server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TModLoaderDetectedMod {
@@ -218,6 +232,15 @@ pub struct TModLoaderDetectedMod {
     pub size_bytes: u64,
     /// Steam Workshop item ID if discovered under `steamapps/workshop/content/1281930/<id>/`.
     pub workshop_id: Option<String>,
+    /// Selected Steam Workshop version folder (e.g. `"2026.6"`), if applicable.
+    #[serde(default)]
+    pub workshop_version: Option<String>,
+    /// Mod version parsed from the `.tmod` binary header (e.g. `"1.2.13"`), if present.
+    #[serde(default)]
+    pub mod_version: Option<String>,
+    /// tModLoader version the `.tmod` was built against (e.g. `"2026.10.3.1"`), if present.
+    #[serde(default)]
+    pub built_tml_version: Option<String>,
     /// Discovery source label (e.g. `"Steam Workshop"` or `"Local Mods"`).
     pub source_label: String,
 }
@@ -231,6 +254,12 @@ pub struct TModLoaderInstalledMod {
     pub file_name: String,
     /// File size in bytes.
     pub size_bytes: u64,
+    /// Mod version parsed from the `.tmod` binary header (e.g. `"1.2.13"`), if present.
+    #[serde(default)]
+    pub mod_version: Option<String>,
+    /// tModLoader version the `.tmod` was built against (e.g. `"2026.10.3.1"`), if present.
+    #[serde(default)]
+    pub built_tml_version: Option<String>,
     /// Whether this mod is listed in `mods/enabled.json`.
     pub enabled: bool,
 }
@@ -255,6 +284,263 @@ pub struct TModLoaderModPackImportResult {
     pub missing_mods: Vec<String>,
     /// Number of `ModConfigs/*.json` files copied into `servers/<slug>/tml-data/ModConfigs/`.
     pub configs_copied: usize,
+}
+
+/// Summary returned after resyncing staged server `.tmod` files against compatible local/Workshop builds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TModLoaderModsRefreshResult {
+    /// Target tModLoader `YYYY.M` version used for compatibility filtering, if detected.
+    pub target_version: Option<String>,
+    /// Staged mods whose `.tmod` file was updated to match the compatible Workshop/local build.
+    pub updated_mods: Vec<String>,
+    /// Staged mods that were already up to date.
+    pub unchanged_mods: Vec<String>,
+    /// Previously disabled staged mods re-enabled in `enabled.json` when requested.
+    pub reenabled_mods: Vec<String>,
+}
+
+/// Parse a Steam Workshop tModLoader version subdirectory name (`YYYY.M` or `YYYY.MM`, e.g.
+/// `"2026.10"` -> `Some((2026, 10))`, `"9999.0"` -> `Some((9999, 0))`).
+pub fn parse_workshop_version_dir(name: &str) -> Option<(u32, u32)> {
+    let trimmed = name.trim();
+    let (year_s, month_s) = trimmed.split_once('.')?;
+    if !(4..=4).contains(&year_s.len()) || !(1..=2).contains(&month_s.len()) {
+        return None;
+    }
+    let year: u32 = year_s.parse().ok()?;
+    let month: u32 = month_s.parse().ok()?;
+    if year < 2000 || month > 12 {
+        return None;
+    }
+    Some((year, month))
+}
+
+/// Parse a leading `(year, month)` pair from a full dotted tModLoader version string
+/// (e.g. `"2026.10.3.1"` -> `Some((2026, 10))`, `"9999.0"` -> `Some((9999, 0))`).
+fn parse_tml_year_month(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    let year_s = parts.next()?;
+    let month_s = parts.next()?;
+    if year_s.len() != 4 || !(1..=2).contains(&month_s.len()) {
+        return None;
+    }
+    let year: u32 = year_s.parse().ok()?;
+    let month: u32 = month_s.parse().ok()?;
+    if year < 2000 || month > 12 {
+        return None;
+    }
+    Some((year, month))
+}
+
+/// Parse up to 8 numeric dot-separated components from a mod version string (e.g. `"2.0.1.35"`
+/// -> `[2, 0, 1, 35]`) for numeric version ordering (`1.2.13 > 1.2.11`, `2.1 > 2.0.5`).
+pub fn parse_dotted_version_key(raw: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    for part in raw.trim().split('.').take(8) {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(val) = digits.parse::<u32>() {
+            out.push(val);
+        } else {
+            break;
+        }
+    }
+    while out.last() == Some(&0) && out.len() > 1 {
+        out.pop();
+    }
+    out
+}
+
+fn read_7bit_encoded_str<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a str> {
+    let mut len: usize = 0;
+    let mut shift: u32 = 0;
+    for _ in 0..5 {
+        let &byte = buf.get(*pos)?;
+        *pos = pos.saturating_add(1);
+        len |= usize::from(byte & 0x7f) << shift;
+        if (byte & 0x80) == 0 {
+            break;
+        }
+        shift = shift.saturating_add(7);
+        if shift >= 28 {
+            return None;
+        }
+    }
+    if len > 128 {
+        return None;
+    }
+    let end = pos.checked_add(len)?;
+    let slice = buf.get(*pos..end)?;
+    *pos = end;
+    std::str::from_utf8(slice).ok()
+}
+
+/// Read the bounded binary header (`<= 512` bytes) of a `.tmod` file to extract its built-for
+/// tModLoader version, internal mod name, and mod version (`TMOD` magic).
+pub fn read_tmod_header(path: &Path) -> Option<TModHeaderMeta> {
+    const MAX_HEADER_BYTES: usize = 512;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() < 292 {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0u8; MAX_HEADER_BYTES];
+    let n = file.read(&mut buf).ok()?;
+    let header = buf.get(..n)?;
+    if header.get(..4) != Some(b"TMOD") {
+        return None;
+    }
+    let mut pos = 4usize;
+    let built_tml_version = read_7bit_encoded_str(header, &mut pos)?.trim().to_owned();
+    // Skip 20-byte SHA-1 + 256-byte RSA signature + 4-byte data length = 280 bytes.
+    pos = pos.checked_add(280)?;
+    let mod_name = read_7bit_encoded_str(header, &mut pos)?.trim().to_owned();
+    let mod_version = read_7bit_encoded_str(header, &mut pos)?.trim().to_owned();
+    if built_tml_version.is_empty() || mod_name.is_empty() || mod_version.is_empty() {
+        return None;
+    }
+    Some(TModHeaderMeta {
+        built_tml_version,
+        mod_name,
+        mod_version,
+    })
+}
+
+fn is_tml_version_compatible(ver: (u32, u32), max_tml_version: Option<(u32, u32)>) -> bool {
+    match max_tml_version {
+        Some((max_y, max_m)) => ver <= (max_y, max_m),
+        None => ver.0 < 9000,
+    }
+}
+
+fn candidate_tml_version_key(m: &TModLoaderDetectedMod) -> Option<(u32, u32)> {
+    m.built_tml_version
+        .as_deref()
+        .and_then(parse_tml_year_month)
+        .or_else(|| {
+            m.workshop_version
+                .as_deref()
+                .and_then(parse_workshop_version_dir)
+        })
+}
+
+/// Compare two compatible `.tmod` sources for the same mod name.
+///
+/// Prefers the genuinely highest parsed `mod_version` first (`1.2.13 > 1.2.11`, `2.1 > 2.0.5`),
+/// then highest compatible `built_tml_version` / `workshop_version`, then an explicit ModPack
+/// `install.txt` Workshop ID match, and finally Steam Workshop over Local Mods on an exact tie.
+fn is_better_mod_candidate(
+    candidate: &TModLoaderDetectedMod,
+    existing: &TModLoaderDetectedMod,
+    preferred_ws_ids: Option<&BTreeSet<String>>,
+) -> bool {
+    let cand_mv = candidate
+        .mod_version
+        .as_deref()
+        .map(parse_dotted_version_key)
+        .filter(|v| !v.is_empty());
+    let exist_mv = existing
+        .mod_version
+        .as_deref()
+        .map(parse_dotted_version_key)
+        .filter(|v| !v.is_empty());
+    if let (Some(c), Some(e)) = (&cand_mv, &exist_mv) {
+        if c != e {
+            return c > e;
+        }
+    }
+
+    let cand_tv = candidate_tml_version_key(candidate);
+    let exist_tv = candidate_tml_version_key(existing);
+    if cand_tv != exist_tv {
+        return cand_tv > exist_tv;
+    }
+
+    if let Some(ws_ids) = preferred_ws_ids {
+        let c_pref = candidate
+            .workshop_id
+            .as_deref()
+            .is_some_and(|id| ws_ids.contains(id));
+        let e_pref = existing
+            .workshop_id
+            .as_deref()
+            .is_some_and(|id| ws_ids.contains(id));
+        if c_pref != e_pref {
+            return c_pref;
+        }
+    }
+
+    candidate.workshop_id.is_some() && existing.workshop_id.is_none()
+}
+
+/// Parse tModLoader's `(year, month)` version from an ASCII byte slice containing its embedded
+/// informational version string (e.g. `b"1.4.4.9+2026.10.3.1|2026.10|stable"` -> `Some((2026, 10))`).
+pub fn parse_tmodloader_info_version_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    // Look for `+<YYYY>.<M>.<patch>.<rev>|` (preceded by `1.4.` or similar).
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'+' {
+            continue;
+        }
+        let rest = bytes.get(idx.saturating_add(1)..)?;
+        let pipe_pos = rest.iter().take(24).position(|&c| c == b'|')?;
+        let token = std::str::from_utf8(rest.get(..pipe_pos)?).ok()?;
+        let mut parts = token.split('.');
+        let year_s = parts.next()?;
+        let month_s = parts.next()?;
+        let _patch_s = parts.next()?;
+        let _rev_s = parts.next()?;
+        if parts.next().is_some() {
+            continue;
+        }
+        if year_s.len() != 4 || !(1..=2).contains(&month_s.len()) {
+            continue;
+        }
+        let Ok(year) = year_s.parse::<u32>() else {
+            continue;
+        };
+        let Ok(month) = month_s.parse::<u32>() else {
+            continue;
+        };
+        if (2020..=9999).contains(&year) && month <= 12 {
+            return Some((year, month));
+        }
+    }
+    None
+}
+
+/// Detect the `(year, month)` version (e.g. `(2026, 10)`) from a `tModLoader.dll` binary using a
+/// bounded streaming scan (capped at 64 MiB, zero full-file allocation).
+pub fn detect_tmodloader_dll_version(dll_path: &Path) -> Option<(u32, u32)> {
+    const MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+    const CHUNK_SIZE: usize = 64 * 1024;
+    const OVERLAP: usize = 32;
+
+    let meta = fs::symlink_metadata(dll_path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let mut file = File::open(dll_path).ok()?;
+    let mut window = Vec::with_capacity(CHUNK_SIZE + OVERLAP);
+    let mut chunk = [0u8; CHUNK_SIZE];
+    let mut total_read = 0u64;
+
+    while total_read < MAX_SCAN_BYTES {
+        let n = file.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        total_read = total_read.saturating_add(u64::try_from(n).unwrap_or(0));
+        if let Some(slice) = chunk.get(..n) {
+            window.extend_from_slice(slice);
+        }
+        if let Some(ver) = parse_tmodloader_info_version_bytes(&window) {
+            return Some(ver);
+        }
+        if window.len() > OVERLAP {
+            let keep_from = window.len().saturating_sub(OVERLAP);
+            window.drain(..keep_from);
+        }
+    }
+    None
 }
 
 /// Validate a safe tModLoader internal mod name (`^[A-Za-z0-9_.-]{1,128}$`, no `..`, no leading `.`).
@@ -513,11 +799,14 @@ pub fn detect_local_tmodloader_installs() -> Vec<TModLoaderDetectedInstall> {
             Some((p, m)) => (Some(format_terraria_config_path(&p)), Some(m)),
             None => (None, None),
         };
+        let tmodloader_version =
+            detect_tmodloader_dll_version(&dll).map(|(y, m)| format!("{y}.{m}"));
         out.push(TModLoaderDetectedInstall {
             install_dir: clean_dir,
             dll_path: format_terraria_config_path(&dll),
             dotnet_path,
             dotnet_major,
+            tmodloader_version,
             source_label: "Steam tModLoader".to_owned(),
         });
     }
@@ -942,10 +1231,13 @@ pub fn list_installed_mods(mods_dir: &Path) -> Result<TModLoaderServerModsStatus
                 .to_owned();
             let lower = stem.to_ascii_lowercase();
             installed_lower.insert(lower.clone());
+            let hdr = read_tmod_header(&path);
             installed.push(TModLoaderInstalledMod {
                 mod_name: stem.to_owned(),
                 file_name,
                 size_bytes: meta.len(),
+                mod_version: hdr.as_ref().map(|h| h.mod_version.clone()),
+                built_tml_version: hdr.as_ref().map(|h| h.built_tml_version.clone()),
                 enabled: enabled_lower.contains(&lower),
             });
         }
@@ -1109,11 +1401,14 @@ pub fn import_tmod_file(
     let is_enabled = enabled_mods
         .iter()
         .any(|m| m.eq_ignore_ascii_case(&mod_name));
+    let hdr = read_tmod_header(&dest);
 
     Ok(TModLoaderInstalledMod {
         mod_name,
         file_name,
         size_bytes: meta.len(),
+        mod_version: hdr.as_ref().map(|h| h.mod_version.clone()),
+        built_tml_version: hdr.as_ref().map(|h| h.built_tml_version.clone()),
         enabled: is_enabled,
     })
 }
@@ -1263,14 +1558,27 @@ pub fn detect_local_tmodloader_modpacks() -> Vec<TModLoaderDetectedModPack> {
     detect_tmodloader_modpacks_in_dirs(&dirs)
 }
 
-/// Scan local `Mods/` directories and Steam Workshop `1281930` directories for `.tmod` files.
-///
-/// Within each Steam Workshop item folder (`<workshop_root>/<item_id>/`), picks the newest
-/// version subdirectory (e.g. `2025.06` over `2024.11`) so each subscribed Workshop mod resolves
-/// cleanly to its latest compatible `.tmod`.
+/// Scan local `Mods/` directories and Steam Workshop `1281930` directories for `.tmod` files,
+/// filtering out preview sentinel folders (`9999.0` / `.NET 10`) and sorting `YYYY.M` folders
+/// numerically descending.
 pub fn detect_tmodloader_mods_in_dirs(
     local_dirs: &[(&str, PathBuf)],
     workshop_roots: &[(&str, PathBuf)],
+) -> Vec<TModLoaderDetectedMod> {
+    detect_tmodloader_mods_in_dirs_for_version(local_dirs, workshop_roots, None)
+}
+
+/// Scan local `Mods/` directories and Steam Workshop `1281930` directories for `.tmod` files
+/// compatible with `max_tml_version` (`(year, month)`).
+///
+/// Matches tModLoader's own `ModOrganizer` selection: parses each Workshop version folder as
+/// numeric `(year, month)`, excludes folders newer than `max_tml_version` (or sentinel preview
+/// folders `year >= 9000` such as `9999.0` when `max_tml_version` is `None`), and picks the
+/// highest compatible `(year, month)` numerically (so `2026.10 > 2026.9` and `2024.12 > 2024.5`).
+pub fn detect_tmodloader_mods_in_dirs_for_version(
+    local_dirs: &[(&str, PathBuf)],
+    workshop_roots: &[(&str, PathBuf)],
+    max_tml_version: Option<(u32, u32)>,
 ) -> Vec<TModLoaderDetectedMod> {
     let mut found = Vec::new();
     let mut seen_paths = BTreeSet::new();
@@ -1297,18 +1605,30 @@ pub fn detect_tmodloader_mods_in_dirs(
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_owned();
+            let hdr = read_tmod_header(&path);
+            if let Some(built) = hdr
+                .as_ref()
+                .and_then(|h| parse_tml_year_month(&h.built_tml_version))
+            {
+                if !is_tml_version_compatible(built, max_tml_version) {
+                    continue;
+                }
+            }
             found.push(TModLoaderDetectedMod {
                 mod_name,
                 file_name,
                 tmod_path: clean,
                 size_bytes: meta.len(),
                 workshop_id: None,
+                workshop_version: None,
+                mod_version: hdr.as_ref().map(|h| h.mod_version.clone()),
+                built_tml_version: hdr.as_ref().map(|h| h.built_tml_version.clone()),
                 source_label: (*label).to_owned(),
             });
         }
     }
 
-    // 2. Steam Workshop `steamapps/workshop/content/1281930/<workshop_id>/<version_dir>/*.tmod`.
+    // 2. Steam Workshop `steamapps/workshop/content/1281930/<workshop_id>/<YYYY.M>/*.tmod`.
     for (label, ws_root) in workshop_roots {
         let Ok(item_entries) = fs::read_dir(ws_root) else {
             continue;
@@ -1331,12 +1651,12 @@ pub fn detect_tmodloader_mods_in_dirs(
                 continue;
             }
 
-            // Pick the lexicographically highest version subdir containing a `.tmod` file
-            // (e.g. `2025.06` > `2024.11`), or fall back to direct `.tmod` inside `<item_id>/`.
-            let mut version_dirs: Vec<(String, PathBuf)> = Vec::new();
+            // Pick the numerically highest compatible `(year, month)` subdir containing a `.tmod`
+            // file (`(2026, 10) > (2026, 9)`), skipping future/preview folders like `9999.0`.
+            let mut version_dirs: Vec<((u32, u32), String, PathBuf)> = Vec::new();
             let mut direct_tmods: Vec<PathBuf> = Vec::new();
             if let Ok(sub_entries) = fs::read_dir(&item_dir) {
-                for sub in sub_entries.flatten().take(32) {
+                for sub in sub_entries.flatten().take(64) {
                     let sp = sub.path();
                     let Ok(sm) = fs::symlink_metadata(&sp) else {
                         continue;
@@ -1346,7 +1666,11 @@ pub fn detect_tmodloader_mods_in_dirs(
                     }
                     if sm.is_dir() {
                         let name = sub.file_name().to_string_lossy().into_owned();
-                        version_dirs.push((name, sp));
+                        if let Some((y, m)) = parse_workshop_version_dir(&name) {
+                            if is_tml_version_compatible((y, m), max_tml_version) {
+                                version_dirs.push(((y, m), name, sp));
+                            }
+                        }
                     } else if sm.is_file()
                         && sp
                             .extension()
@@ -1357,10 +1681,11 @@ pub fn detect_tmodloader_mods_in_dirs(
                     }
                 }
             }
-            version_dirs.sort_by_key(|a| std::cmp::Reverse(a.0.clone()));
+            version_dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
 
             let mut picked_files = Vec::new();
-            for (_, vdir) in &version_dirs {
+            let mut picked_ver: Option<String> = None;
+            for (_, vname, vdir) in &version_dirs {
                 if let Ok(vfiles) = fs::read_dir(vdir) {
                     for vf in vfiles.flatten().take(16) {
                         let vp = vf.path();
@@ -1374,6 +1699,7 @@ pub fn detect_tmodloader_mods_in_dirs(
                     }
                 }
                 if !picked_files.is_empty() {
+                    picked_ver = Some(vname.clone());
                     break;
                 }
             }
@@ -1397,12 +1723,24 @@ pub fn detect_tmodloader_mods_in_dirs(
                     .and_then(|n| n.to_str())
                     .unwrap_or("")
                     .to_owned();
+                let hdr = read_tmod_header(&tmod_path);
+                if let Some(built) = hdr
+                    .as_ref()
+                    .and_then(|h| parse_tml_year_month(&h.built_tml_version))
+                {
+                    if !is_tml_version_compatible(built, max_tml_version) {
+                        continue;
+                    }
+                }
                 found.push(TModLoaderDetectedMod {
                     mod_name,
                     file_name,
                     tmod_path: clean,
                     size_bytes: meta.len(),
                     workshop_id: Some(ws_id.to_owned()),
+                    workshop_version: picked_ver.clone(),
+                    mod_version: hdr.as_ref().map(|h| h.mod_version.clone()),
+                    built_tml_version: hdr.as_ref().map(|h| h.built_tml_version.clone()),
                     source_label: (*label).to_owned(),
                 });
             }
@@ -1414,8 +1752,16 @@ pub fn detect_tmodloader_mods_in_dirs(
 }
 
 /// Auto-detect local `Documents\My Games\Terraria\tModLoader\Mods` and Steam Workshop (`1281930`)
-/// `.tmod` files on the host PC.
-pub fn detect_local_tmodloader_mods() -> Vec<TModLoaderDetectedMod> {
+/// `.tmod` files on the host PC, filtering Workshop versions against `max_tml_version` if known
+/// (or automatically probing the local Steam `tModLoader.dll` version when `None`).
+pub fn detect_local_tmodloader_mods_for_version(
+    max_tml_version: Option<(u32, u32)>,
+) -> Vec<TModLoaderDetectedMod> {
+    let effective_ver = max_tml_version.or_else(|| {
+        detect_local_tmodloader_installs()
+            .into_iter()
+            .find_map(|inst| detect_tmodloader_dll_version(Path::new(&inst.dll_path)))
+    });
     let local_dirs: Vec<(&str, PathBuf)> = tmodloader_documents_roots()
         .into_iter()
         .map(|(label, root)| (label, root.join("Mods")))
@@ -1432,7 +1778,125 @@ pub fn detect_local_tmodloader_mods() -> Vec<TModLoaderDetectedMod> {
             )
         })
         .collect();
-    detect_tmodloader_mods_in_dirs(&local_dirs, &workshop_roots)
+    detect_tmodloader_mods_in_dirs_for_version(&local_dirs, &workshop_roots, effective_ver)
+}
+
+/// Auto-detect local `Documents\My Games\Terraria\tModLoader\Mods` and Steam Workshop (`1281930`)
+/// `.tmod` files compatible with the locally installed Steam tModLoader version.
+pub fn detect_local_tmodloader_mods() -> Vec<TModLoaderDetectedMod> {
+    detect_local_tmodloader_mods_for_version(None)
+}
+
+/// Refresh every `.tmod` currently staged in `mods_dir` from the newest compatible build in
+/// `available_mods` (replacing incompatible/outdated copies such as `9999.0` or older Workshop
+/// versions), and optionally re-enable all staged mods in `enabled.json`.
+///
+/// When `verify_hashes` is `true`, performs full SHA-256 comparison even when size and header
+/// metadata match (used by manual **Resync Compatible Builds**). When `verify_hashes` is `false`,
+/// uses fast size + `.tmod` header version + mtime comparison (suitable for automatic sync on
+/// every server start without hashing hundreds of MiB of unchanged music mods).
+pub fn refresh_installed_mods_from_sources_with_mode(
+    mods_dir: &Path,
+    available_mods: &[TModLoaderDetectedMod],
+    target_version: Option<(u32, u32)>,
+    reenable_disabled: bool,
+    verify_hashes: bool,
+) -> Result<TModLoaderModsRefreshResult, TModLoaderError> {
+    let current = list_installed_mods(mods_dir)?;
+    let mut by_name: BTreeMap<String, &TModLoaderDetectedMod> = BTreeMap::new();
+    for m in available_mods {
+        let key = m.mod_name.to_ascii_lowercase();
+        match by_name.get(&key) {
+            None => {
+                by_name.insert(key, m);
+            }
+            Some(existing) if is_better_mod_candidate(m, existing, None) => {
+                by_name.insert(key, m);
+            }
+            Some(_) => {}
+        }
+    }
+
+    let mut updated_mods = Vec::new();
+    let mut unchanged_mods = Vec::new();
+
+    for installed in &current.installed {
+        let key = installed.mod_name.to_ascii_lowercase();
+        let Some(src) = by_name.get(&key) else {
+            unchanged_mods.push(installed.mod_name.clone());
+            continue;
+        };
+        let dst_path = mods_dir.join(&installed.file_name);
+        let src_path = Path::new(&src.tmod_path);
+
+        let header_differs = (src.mod_version.is_some()
+            && src.mod_version != installed.mod_version)
+            || (src.built_tml_version.is_some()
+                && src.built_tml_version != installed.built_tml_version);
+
+        let needs_copy = if src.size_bytes != installed.size_bytes || header_differs {
+            true
+        } else if verify_hashes {
+            match (
+                compute_file_sha256(src_path, MAX_TMOD_FILE_BYTES),
+                compute_file_sha256(&dst_path, MAX_TMOD_FILE_BYTES),
+            ) {
+                (Ok((h1, _)), Ok((h2, _))) => h1 != h2,
+                _ => true,
+            }
+        } else {
+            let src_mtime = fs::metadata(src_path).and_then(|m| m.modified()).ok();
+            let dst_mtime = fs::metadata(&dst_path).and_then(|m| m.modified()).ok();
+            matches!((src_mtime, dst_mtime), (Some(s), Some(d)) if s > d)
+        };
+
+        if needs_copy {
+            let _ = import_tmod_file(src_path, mods_dir, false)?;
+            updated_mods.push(installed.mod_name.clone());
+        } else {
+            unchanged_mods.push(installed.mod_name.clone());
+        }
+    }
+
+    let mut reenabled_mods = Vec::new();
+    if reenable_disabled {
+        let mut enabled = read_enabled_mods(mods_dir)?;
+        for installed in &current.installed {
+            if !enabled
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(&installed.mod_name))
+            {
+                enabled.push(installed.mod_name.clone());
+                reenabled_mods.push(installed.mod_name.clone());
+            }
+        }
+        if !reenabled_mods.is_empty() {
+            write_enabled_mods(mods_dir, &enabled)?;
+        }
+    }
+
+    Ok(TModLoaderModsRefreshResult {
+        target_version: target_version.map(|(y, m)| format!("{y}.{m}")),
+        updated_mods,
+        unchanged_mods,
+        reenabled_mods,
+    })
+}
+
+/// Refresh every `.tmod` currently staged in `mods_dir` using full SHA-256 verification.
+pub fn refresh_installed_mods_from_sources(
+    mods_dir: &Path,
+    available_mods: &[TModLoaderDetectedMod],
+    target_version: Option<(u32, u32)>,
+    reenable_disabled: bool,
+) -> Result<TModLoaderModsRefreshResult, TModLoaderError> {
+    refresh_installed_mods_from_sources_with_mode(
+        mods_dir,
+        available_mods,
+        target_version,
+        reenable_disabled,
+        true,
+    )
 }
 
 /// Import a local tModLoader ModPack into `server_dir/mods/` (and optional `ModConfigs/` into
@@ -1467,20 +1931,16 @@ pub fn import_tmodloader_modpack(
 
     let ws_set: BTreeSet<String> = workshop_ids.into_iter().collect();
 
-    // Index available mods by lowercase mod_name, preferring entries whose workshop_id appears in
-    // the pack's `install.txt` when both local and workshop copies exist.
+    // Index available mods by lowercase mod_name, always picking the genuinely newest compatible
+    // version (breaking ties via the pack's `install.txt` Workshop ID and Steam Workshop preference).
     let mut by_name: BTreeMap<String, &TModLoaderDetectedMod> = BTreeMap::new();
     for m in available_mods {
         let key = m.mod_name.to_ascii_lowercase();
-        let is_preferred = m
-            .workshop_id
-            .as_deref()
-            .is_some_and(|id| ws_set.contains(id));
         match by_name.get(&key) {
             None => {
                 by_name.insert(key, m);
             }
-            Some(_) if is_preferred => {
+            Some(existing) if is_better_mod_candidate(m, existing, Some(&ws_set)) => {
                 by_name.insert(key, m);
             }
             Some(_) => {}

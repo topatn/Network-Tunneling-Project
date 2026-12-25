@@ -1755,9 +1755,12 @@
           <div class="panel__head">
             <div>
               <h3 class="panel__title">Installed Server Mods (<code data-ui>servers/${esc(slug)}/mods/</code>)</h3>
-              <span class="panel__sub">Toggle mods on or off in <code data-ui>enabled.json</code>. ${srv.running ? "Stop the server to change mods." : "Clients joining in tModLoader automatically download/sync enabled mods."}</span>
+              <span class="panel__sub">Toggle mods on or off in <code data-ui>enabled.json</code>. ${srv.running ? "Stop the server to change mods." : "Starting the server automatically syncs staged mods to the latest compatible Steam Workshop / local build."}</span>
             </div>
-            <button type="button" id="tml-btn-mods-refresh" class="gtt-btn gtt-btn-xs gtt-btn-secondary">Refresh</button>
+            <div class="sh-actions">
+              <button type="button" id="tml-btn-mods-resync" class="gtt-btn gtt-btn-xs gtt-btn-primary" ${srv.running ? "disabled" : ""}>Resync Compatible Builds</button>
+              <button type="button" id="tml-btn-mods-refresh" class="gtt-btn gtt-btn-xs gtt-btn-secondary">Refresh</button>
+            </div>
           </div>
           <div id="tml-missing-mods-warn" class="disclosure-callout" role="note" hidden></div>
           <div id="tml-installed-mods-list" class="sh-stack">
@@ -1803,9 +1806,24 @@
     `;
 
     let availableModsCache = [];
+    let availableByName = new Map();
     let installedNamesLower = new Set();
+    let lastInstalledModsStatus = null;
+
+    const rebuildAvailableIndex = () => {
+      availableByName = new Map();
+      for (const m of availableModsCache) {
+        const k = String(m.mod_name || "").toLowerCase();
+        if (!k) continue;
+        const prev = availableByName.get(k);
+        if (!prev || (m.workshop_id && !prev.workshop_id)) {
+          availableByName.set(k, m);
+        }
+      }
+    };
 
     const renderInstalled = (modsStatus) => {
+      lastInstalledModsStatus = modsStatus;
       const box = document.getElementById("tml-installed-mods-list");
       const warn = document.getElementById("tml-missing-mods-warn");
       if (!box) return;
@@ -1814,10 +1832,25 @@
       const missing = (modsStatus && Array.isArray(modsStatus.missing_enabled)) ? modsStatus.missing_enabled : [];
       installedNamesLower = new Set(installed.map((m) => String(m.mod_name || "").toLowerCase()));
 
+      const outdatedNames = [];
+      for (const m of installed) {
+        const src = availableByName.get(String(m.mod_name || "").toLowerCase());
+        if (src && (src.size_bytes !== m.size_bytes || (src.mod_version && m.mod_version && src.mod_version !== m.mod_version) || (src.built_tml_version && m.built_tml_version && src.built_tml_version !== m.built_tml_version))) {
+          outdatedNames.push(m.mod_name);
+        }
+      }
+
       if (warn) {
+        const notices = [];
         if (missing.length > 0) {
+          notices.push(`Enabled in enabled.json but missing .tmod file(s): ${missing.join(", ")}. Subscribe in Steam tModLoader or import the .tmod files below.`);
+        }
+        if (outdatedNames.length > 0) {
+          notices.push(`${outdatedNames.length} staged mod(s) have a newer or more compatible build on disk (${outdatedNames.slice(0, 6).join(", ")}${outdatedNames.length > 6 ? "…" : ""}). Click "Resync Compatible Builds" or start the server to update automatically.`);
+        }
+        if (notices.length > 0) {
           warn.hidden = false;
-          warn.textContent = `Enabled in enabled.json but missing .tmod file(s): ${missing.join(", ")}. Subscribe in Steam tModLoader or import the .tmod files below.`;
+          warn.textContent = notices.join(" ");
         } else {
           warn.hidden = true;
           warn.textContent = "";
@@ -1857,11 +1890,26 @@
           }
         };
         const text = document.createElement("span");
-        text.textContent = `${m.mod_name} (${formatBytes(m.size_bytes)})`;
+        const verTag = m.mod_version ? ` v${m.mod_version}` : "";
+        text.textContent = `${m.mod_name}${verTag} (${formatBytes(m.size_bytes)})`;
         label.append(cb, text);
 
         const actions = document.createElement("div");
         actions.className = "sh-actions";
+        const src = availableByName.get(String(m.mod_name || "").toLowerCase());
+        const isOutdated = Boolean(
+          src && (
+            src.size_bytes !== m.size_bytes ||
+            (src.mod_version && m.mod_version && src.mod_version !== m.mod_version) ||
+            (src.built_tml_version && m.built_tml_version && src.built_tml_version !== m.built_tml_version)
+          )
+        );
+        if (isOutdated) {
+          const updPill = document.createElement("span");
+          updPill.className = "pill pill--warn";
+          updPill.textContent = src.mod_version ? `Update v${src.mod_version}` : "Update Available";
+          actions.appendChild(updPill);
+        }
         const statePill = document.createElement("span");
         statePill.className = `pill ${m.enabled ? "pill--ok" : "pill--idle"}`;
         statePill.textContent = m.enabled ? "Enabled" : "Disabled";
@@ -1919,10 +1967,10 @@
         const info = document.createElement("div");
         info.className = "sh-detected-info";
         const title = document.createElement("strong");
-        title.textContent = m.mod_name;
+        title.textContent = m.mod_version ? `${m.mod_name} v${m.mod_version}` : m.mod_name;
         const sub = document.createElement("span");
         sub.className = "sh-caption";
-        sub.textContent = `${formatBytes(m.size_bytes)} · ${m.source_label}${m.workshop_id ? ` · Workshop #${m.workshop_id}` : ""}`;
+        sub.textContent = `${formatBytes(m.size_bytes)} · ${m.source_label}${m.workshop_id ? ` · Workshop #${m.workshop_id}` : ""}${m.workshop_version ? ` (${m.workshop_version})` : ""}`;
         info.append(title, sub);
 
         const already = installedNamesLower.has(String(m.mod_name || "").toLowerCase());
@@ -1985,6 +2033,8 @@
           api("GET", `/api/engine/servers/${encSlug}/tmodloader/mods`),
           api("GET", "/api/engine/tmodloader/sources"),
         ]);
+        availableModsCache = Array.isArray(sourcesRes.available_mods) ? sourcesRes.available_mods : [];
+        rebuildAvailableIndex();
         renderInstalled(modsRes.mods);
 
         const packsBox = document.getElementById("tml-modpacks-list");
@@ -2023,14 +2073,38 @@
           }
         }
 
-        availableModsCache = Array.isArray(sourcesRes.available_mods) ? sourcesRes.available_mods : [];
         renderAvailable(document.getElementById("tml-mod-search")?.value || "");
+        if (lastInstalledModsStatus) {
+          // Ensure outdated indicators reflect freshly loaded sources.
+          renderInstalled(lastInstalledModsStatus);
+        }
       } catch (e) {
         notify(`Could not load tModLoader mods: ${e.message}`, "err");
       }
     };
 
     document.getElementById("tml-btn-mods-refresh").onclick = () => loadAll();
+    const resyncBtn = document.getElementById("tml-btn-mods-resync");
+    if (resyncBtn) {
+      resyncBtn.onclick = () =>
+        withBusyButton(resyncBtn, "Resyncing…", async () => {
+          try {
+            const res = await api("POST", `/api/engine/servers/${encSlug}/tmodloader/mods/resync`, {
+              reenable_disabled: true,
+            });
+            const r = res.result || {};
+            const upd = Array.isArray(r.updated_mods) ? r.updated_mods.length : 0;
+            const reen = Array.isArray(r.reenabled_mods) ? r.reenabled_mods.length : 0;
+            notify(
+              `Resynced mods${r.target_version ? ` for tModLoader ${r.target_version}` : ""}: ${upd} updated, ${reen} re-enabled.`,
+              "ok"
+            );
+            if (res.mods) renderInstalled(res.mods);
+            await loadAll();
+            if (onChanged) await onChanged();
+          } catch (e) { notify(e.message, "err"); }
+        });
+    }
     document.getElementById("tml-mod-search").oninput = (ev) => renderAvailable(ev.target.value);
     const importPackBtn = document.getElementById("tml-btn-import-pack");
     importPackBtn.onclick = () =>

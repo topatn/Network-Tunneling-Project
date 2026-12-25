@@ -16,21 +16,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gtt_engine::{
     active_terraria_world_file, build_terraria_official_url, build_tmodloader_github_url,
-    detect_local_tmodloader_mods, download_https_to_file, find_pinned_terraria_release,
-    import_local_terraria_binary, import_terraria_world, import_tmod_file,
-    import_tmodloader_modpack, is_allowed_mojang_url, is_valid_server_slug, list_installed_mods,
-    normalize_terraria_config_paths, parse_version_server_artifact, patch_minecraft_settings,
-    patch_terraria_settings, provisionable_default, read_minecraft_settings, read_terraria_banlist,
-    read_terraria_settings, read_whitelist, remove_installed_mod, rewrite_terraria_port,
+    detect_local_tmodloader_mods_for_version, detect_tmodloader_dll_version,
+    download_https_to_file, find_pinned_terraria_release, import_local_terraria_binary,
+    import_terraria_world, import_tmod_file, import_tmodloader_modpack, is_allowed_mojang_url,
+    is_valid_server_slug, list_installed_mods, normalize_terraria_config_paths,
+    parse_version_server_artifact, patch_minecraft_settings, patch_terraria_settings,
+    provisionable_default, read_minecraft_settings, read_terraria_banlist, read_terraria_settings,
+    read_whitelist, refresh_installed_mods_from_sources,
+    refresh_installed_mods_from_sources_with_mode, remove_installed_mod, rewrite_terraria_port,
     set_mod_enabled, sync_terraria_world, validate_tmodloader_install_dir,
     verify_and_extract_terraria_zip, verify_and_extract_tmodloader_zip, verify_and_install_sha1,
     write_baseline_terraria_config, write_baseline_tmodloader_config, write_enabled_mods,
     DataPaths, HttpMethod, HttpRequest, HttpTransport, ManagedServerState, ManagedServerSupervisor,
     MinecraftSettings, ProcessHttpsTransport, ServerLaunchSpec, ServerRuntimeKind,
-    TModLoaderInstalledMod, TModLoaderModPackImportResult, TModLoaderServerModsStatus,
-    TerrariaBanEntry, TerrariaImportedWorld, TerrariaSettings, TerrariaSyncDirection,
-    TerrariaSyncOutcome, TerrariaSyncResult, WhitelistEntry, MAX_SERVER_JAR_BYTES,
-    MAX_TERRARIA_ZIP_BYTES, MAX_TMODLOADER_ZIP_BYTES, MAX_VERSION_JSON_BYTES,
+    TModLoaderInstalledMod, TModLoaderModPackImportResult, TModLoaderModsRefreshResult,
+    TModLoaderServerModsStatus, TerrariaBanEntry, TerrariaImportedWorld, TerrariaSettings,
+    TerrariaSyncDirection, TerrariaSyncOutcome, TerrariaSyncResult, WhitelistEntry,
+    MAX_SERVER_JAR_BYTES, MAX_TERRARIA_ZIP_BYTES, MAX_TMODLOADER_ZIP_BYTES, MAX_VERSION_JSON_BYTES,
     MINECRAFT_JAVA_PROFILE_ID, TERRARIA_DEFAULT_PORT, TERRARIA_PROFILE_ID, TMODLOADER_PROFILE_ID,
 };
 use serde::{Deserialize, Serialize};
@@ -1103,7 +1105,9 @@ impl ServerRegistry {
         if let Some(r) = self.records.get_mut(slug) {
             r.tmodloader_install_dir = Some(clean_dir.clone());
             r.binary_source = Some("steam_local".to_owned());
-            r.mc_version = Some("local".to_owned());
+            r.mc_version = detect_tmodloader_dll_version(&validated.dll_path)
+                .map(|(y, m)| format!("{y}.{m}"))
+                .or_else(|| Some("local".to_owned()));
         }
         self.save()?;
         Ok((clean_dir, clean_dotnet, validated.dotnet_major))
@@ -1204,8 +1208,26 @@ impl ServerRegistry {
         .map_err(|e| e.to_string())
     }
 
+    fn resolve_tmodloader_target_version(&self, slug: &str) -> Option<(u32, u32)> {
+        let rec = self.records.get(slug)?;
+        let dir = self.server_dir(slug).ok()?;
+        let bin_dll = dir.join("bin").join("tModLoader.dll");
+        if bin_dll.is_file() {
+            if let Some(v) = detect_tmodloader_dll_version(&bin_dll) {
+                return Some(v);
+            }
+        }
+        if let Some(ref linked) = rec.tmodloader_install_dir {
+            let dll = Path::new(linked).join("tModLoader.dll");
+            if let Some(v) = detect_tmodloader_dll_version(&dll) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
     /// Import a local tModLoader ModPack into `servers/<slug>/mods/`, resolving local & Steam
-    /// Workshop (`1281930`) `.tmod` files automatically.
+    /// Workshop (`1281930`) `.tmod` files compatible with this server's `tModLoader.dll` version.
     pub fn import_tmodloader_modpack(
         &mut self,
         slug: &str,
@@ -1221,9 +1243,39 @@ impl ServerRegistry {
             }
         }
         let dir = self.server_dir(slug)?;
-        let available = detect_local_tmodloader_mods();
+        let target_ver = self.resolve_tmodloader_target_version(slug);
+        let available = detect_local_tmodloader_mods_for_version(target_ver);
         import_tmodloader_modpack(Path::new(pack_dir.trim()), &dir, &available)
             .map_err(|e| e.to_string())
+    }
+
+    /// Refresh all staged `.tmod` files in `servers/<slug>/mods/` against compatible Steam
+    /// Workshop / local builds for this server's `tModLoader.dll` version, and optionally
+    /// re-enable mods that tModLoader previously auto-disabled.
+    pub fn resync_tmodloader_mods(
+        &mut self,
+        slug: &str,
+        reenable_disabled: bool,
+    ) -> Result<TModLoaderModsRefreshResult, String> {
+        if !self.is_tmodloader(slug) {
+            return Err("mod resync is only valid for tModLoader servers".to_owned());
+        }
+        if let Some(sup) = self.supervisors.get_mut(slug) {
+            let _ = sup.poll_process();
+            if sup.has_running_process() {
+                return Err("stop the server before resyncing mods".to_owned());
+            }
+        }
+        let dir = self.server_dir(slug)?;
+        let target_ver = self.resolve_tmodloader_target_version(slug);
+        let available = detect_local_tmodloader_mods_for_version(target_ver);
+        refresh_installed_mods_from_sources(
+            &dir.join("mods"),
+            &available,
+            target_ver,
+            reenable_disabled,
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// Enable or disable a mod in `servers/<slug>/mods/enabled.json`.
@@ -1338,6 +1390,14 @@ impl ServerRegistry {
                     }
                 }
             }
+            // Automatically bring staged `.tmod` files up to date with the latest compatible Steam
+            // Workshop / local build for this `tModLoader.dll` before booting, without changing
+            // `enabled.json` (fast size + `.tmod` header version + mtime check).
+            let target_ver = detect_tmodloader_dll_version(&validated.dll_path);
+            let available = detect_local_tmodloader_mods_for_version(target_ver);
+            let _ = refresh_installed_mods_from_sources_with_mode(
+                &mods_dir, &available, target_ver, false, false,
+            );
             let launch = ServerLaunchSpec::tmodloader(
                 validated.dotnet_path,
                 validated.dll_path,

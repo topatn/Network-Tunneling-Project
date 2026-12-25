@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use gtt_server_manager::{
     compute_file_sha256, detect_tmodloader_modpacks_in_dirs, detect_tmodloader_mods_in_dirs,
-    import_tmod_file, import_tmodloader_modpack, list_installed_mods, patch_terraria_settings,
-    provisionable_default, remove_installed_mod, set_mod_enabled, validate_tmodloader_install_dir,
-    verify_and_extract_tmodloader_zip, write_baseline_tmodloader_config, DataPaths,
-    ManagedServerState, ManagedServerSupervisor, ServerLaunchSpec, ServerRuntimeKind,
-    TModLoaderError, TerrariaError, TerrariaSettings, CONFIRMED_PRESENCE_LABEL,
-    MAX_TMODLOADER_ZIP_BYTES, TMODLOADER_PROFILE_ID,
+    detect_tmodloader_mods_in_dirs_for_version, import_tmod_file, import_tmodloader_modpack,
+    list_installed_mods, parse_tmodloader_info_version_bytes, patch_terraria_settings,
+    provisionable_default, read_tmod_header, refresh_installed_mods_from_sources,
+    refresh_installed_mods_from_sources_with_mode, remove_installed_mod, set_mod_enabled,
+    validate_tmodloader_install_dir, verify_and_extract_tmodloader_zip,
+    write_baseline_tmodloader_config, write_enabled_mods, DataPaths, ManagedServerState,
+    ManagedServerSupervisor, ServerLaunchSpec, ServerRuntimeKind, TModLoaderError, TerrariaError,
+    TerrariaSettings, CONFIRMED_PRESENCE_LABEL, MAX_TMODLOADER_ZIP_BYTES, TMODLOADER_PROFILE_ID,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -356,6 +358,259 @@ fn tmodloader_local_install_validation_and_zip_sha256_verification() -> TestResu
         .is_file());
     assert!(!bin_dir.join("start-tModLoaderServer.bat").exists());
     assert!(!zip_path.exists());
+
+    let _ = fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
+fn repro_workshop_mod_selection_skips_9999_preview_and_sorts_months_numerically() -> TestResult {
+    let base = std::env::temp_dir().join("gtt-tmodloader-repro-workshop-ver");
+    let _ = fs::remove_dir_all(&base);
+    let ws = base.join("1281930");
+
+    // 1. SubworldLibrary has 2026.6 (stable .NET 8) and 9999.0 (future .NET 10 preview).
+    fs::create_dir_all(ws.join("2785100219").join("2026.6"))?;
+    fs::create_dir_all(ws.join("2785100219").join("9999.0"))?;
+    fs::write(
+        ws.join("2785100219")
+            .join("2026.6")
+            .join("SubworldLibrary.tmod"),
+        b"stable-2026-6",
+    )?;
+    fs::write(
+        ws.join("2785100219")
+            .join("9999.0")
+            .join("SubworldLibrary.tmod"),
+        b"preview-9999-0-net10",
+    )?;
+
+    // 2. FancyLighting has 2026.9 and 2026.10 (lexicographic sort wrongly prefers "2026.9" > "2026.10").
+    fs::create_dir_all(ws.join("2822950837").join("2026.9"))?;
+    fs::create_dir_all(ws.join("2822950837").join("2026.10"))?;
+    fs::write(
+        ws.join("2822950837")
+            .join("2026.9")
+            .join("FancyLighting.tmod"),
+        b"old-2026-9",
+    )?;
+    fs::write(
+        ws.join("2822950837")
+            .join("2026.10")
+            .join("FancyLighting.tmod"),
+        b"new-2026-10",
+    )?;
+
+    // 3. BetterBlending has 2024.5 and 2024.12 (lexicographic sort wrongly prefers "2024.5" > "2024.12").
+    fs::create_dir_all(ws.join("2816941454").join("2024.5"))?;
+    fs::create_dir_all(ws.join("2816941454").join("2024.12"))?;
+    fs::write(
+        ws.join("2816941454")
+            .join("2024.5")
+            .join("BetterBlending.tmod"),
+        b"old-2024-5",
+    )?;
+    fs::write(
+        ws.join("2816941454")
+            .join("2024.12")
+            .join("BetterBlending.tmod"),
+        b"new-2024-12",
+    )?;
+
+    let detected = detect_tmodloader_mods_in_dirs(&[], &[("Steam Workshop", ws.clone())]);
+
+    let subworld = detected
+        .iter()
+        .find(|m| m.mod_name == "SubworldLibrary")
+        .ok_or("SubworldLibrary missing")?;
+    assert!(
+        subworld.tmod_path.contains("2026.6"),
+        "expected 2026.6 (must not pick 9999.0 .NET 10 preview), got {}",
+        subworld.tmod_path
+    );
+
+    let fancy = detected
+        .iter()
+        .find(|m| m.mod_name == "FancyLighting")
+        .ok_or("FancyLighting missing")?;
+    assert!(
+        fancy.tmod_path.contains("2026.10"),
+        "expected 2026.10 over 2026.9, got {}",
+        fancy.tmod_path
+    );
+
+    let blend = detected
+        .iter()
+        .find(|m| m.mod_name == "BetterBlending")
+        .ok_or("BetterBlending missing")?;
+    assert!(
+        blend.tmod_path.contains("2024.12"),
+        "expected 2024.12 over 2024.5, got {}",
+        blend.tmod_path
+    );
+
+    // 4. Parsing embedded tModLoader.dll informational version + capping at an explicit version.
+    assert_eq!(
+        parse_tmodloader_info_version_bytes(b"...1.4.4.9+2026.10.3.1|2026.10|stable|Stable..."),
+        Some((2026, 10))
+    );
+    let capped =
+        detect_tmodloader_mods_in_dirs_for_version(&[], &[("Steam Workshop", ws)], Some((2026, 9)));
+    let fancy_capped = capped
+        .iter()
+        .find(|m| m.mod_name == "FancyLighting")
+        .ok_or("FancyLighting missing under cap")?;
+    assert!(
+        fancy_capped.tmod_path.contains("2026.9"),
+        "expected 2026.9 when capped at 2026.9, got {}",
+        fancy_capped.tmod_path
+    );
+
+    // 5. Resync replaces previously-staged 9999.0 SubworldLibrary.tmod with 2026.6 and re-enables it.
+    let mods_dir = base.join("server_mods");
+    fs::create_dir_all(&mods_dir)?;
+    fs::write(
+        mods_dir.join("SubworldLibrary.tmod"),
+        b"preview-9999-0-net10",
+    )?;
+    write_enabled_mods(&mods_dir, &[])?;
+
+    let refreshed =
+        refresh_installed_mods_from_sources(&mods_dir, &detected, Some((2026, 10)), true)?;
+    assert_eq!(refreshed.target_version.as_deref(), Some("2026.10"));
+    assert_eq!(refreshed.updated_mods, vec!["SubworldLibrary".to_owned()]);
+    assert_eq!(refreshed.reenabled_mods, vec!["SubworldLibrary".to_owned()]);
+    assert_eq!(
+        fs::read(mods_dir.join("SubworldLibrary.tmod"))?,
+        b"stable-2026-6"
+    );
+    let after = list_installed_mods(&mods_dir)?;
+    assert!(after
+        .installed
+        .iter()
+        .any(|m| m.mod_name == "SubworldLibrary" && m.enabled));
+
+    let _ = fs::remove_dir_all(&base);
+    Ok(())
+}
+
+fn build_synthetic_tmod(tml_ver: &str, mod_name: &str, mod_ver: &str, payload: &[u8]) -> Vec<u8> {
+    fn write_7bit_str(out: &mut Vec<u8>, s: &str) {
+        let mut len = s.len();
+        loop {
+            let mut byte = (len & 0x7f) as u8;
+            len >>= 7;
+            if len != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if len == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"TMOD");
+    write_7bit_str(&mut buf, tml_ver);
+    buf.extend_from_slice(&[0u8; 20]); // sha1
+    buf.extend_from_slice(&[0u8; 256]); // signature
+    buf.extend_from_slice(&0u32.to_le_bytes()); // data length
+    write_7bit_str(&mut buf, mod_name);
+    write_7bit_str(&mut buf, mod_ver);
+    buf.extend_from_slice(payload);
+    buf
+}
+
+#[test]
+fn repro_modpack_and_autosync_pick_newest_compatible_tmod_version() -> TestResult {
+    let base = std::env::temp_dir().join("gtt-repro-newer-tmod-version");
+    let _ = fs::remove_dir_all(&base);
+    let local_mods = base.join("local_mods");
+    let ws = base.join("workshop");
+    let pack = base.join("ModPacks").join("MyPack");
+    let server_dir = base.join("server");
+    fs::create_dir_all(&local_mods)?;
+    fs::create_dir_all(ws.join("2816941454").join("2024.12"))?;
+    fs::create_dir_all(pack.join("Mods"))?;
+    fs::create_dir_all(&server_dir)?;
+
+    // Older local copy in Documents/Mods vs newer compatible Steam Workshop copy (no install.txt).
+    let old_local = build_synthetic_tmod("2024.5.3.1", "BetterBlending", "1.2.4", b"old-local");
+    let new_ws = build_synthetic_tmod("2024.12.3.1", "BetterBlending", "1.2.6", b"new-workshop");
+    fs::write(local_mods.join("BetterBlending.tmod"), &old_local)?;
+    fs::write(
+        ws.join("2816941454")
+            .join("2024.12")
+            .join("BetterBlending.tmod"),
+        &new_ws,
+    )?;
+
+    // ModPack without install.txt referencing BetterBlending.
+    fs::write(
+        pack.join("Mods").join("enabled.json"),
+        r#"["BetterBlending"]"#,
+    )?;
+
+    let available = detect_tmodloader_mods_in_dirs_for_version(
+        &[("Local Mods", local_mods)],
+        &[("Steam Workshop", ws)],
+        Some((2026, 10)),
+    );
+    let imported = import_tmodloader_modpack(&pack, &server_dir, &available)?;
+    assert_eq!(imported.imported_mods, vec!["BetterBlending".to_owned()]);
+
+    // Must stage the newer v1.2.6 Workshop build, NOT the stale v1.2.4 local copy!
+    let staged_path = server_dir.join("mods").join("BetterBlending.tmod");
+    assert_eq!(fs::read(&staged_path)?, new_ws);
+    let hdr = read_tmod_header(&staged_path).ok_or("header missing")?;
+    assert_eq!(hdr.mod_version, "1.2.6");
+    assert_eq!(hdr.built_tml_version, "2024.12.3.1");
+
+    // Also verify fast auto-sync mode updates an outdated staged copy (and ignores a 9999.0 local
+    // preview file) without touching enabled.json when reenable_disabled=false.
+    fs::write(&staged_path, &old_local)?;
+    write_enabled_mods(&server_dir.join("mods"), &[])?;
+    let preview_local = build_synthetic_tmod("9999.0", "SubworldLibrary", "2.3.1", b"net10");
+    fs::write(
+        base.join("local_mods").join("SubworldLibrary.tmod"),
+        &preview_local,
+    )?;
+
+    let available_after = detect_tmodloader_mods_in_dirs_for_version(
+        &[("Local Mods", base.join("local_mods"))],
+        &[("Steam Workshop", base.join("workshop"))],
+        Some((2026, 10)),
+    );
+    assert!(
+        !available_after
+            .iter()
+            .any(|m| m.mod_name == "SubworldLibrary"),
+        "9999.0 local preview .tmod must be excluded by header built_tml_version"
+    );
+
+    let fast_sync = refresh_installed_mods_from_sources_with_mode(
+        &server_dir.join("mods"),
+        &available_after,
+        Some((2026, 10)),
+        false,
+        false,
+    )?;
+    assert_eq!(fast_sync.updated_mods, vec!["BetterBlending".to_owned()]);
+    assert!(fast_sync.reenabled_mods.is_empty());
+    assert_eq!(fs::read(&staged_path)?, new_ws);
+    let status_after = list_installed_mods(&server_dir.join("mods"))?;
+    let entry = status_after
+        .installed
+        .iter()
+        .find(|m| m.mod_name == "BetterBlending")
+        .ok_or("BetterBlending missing")?;
+    assert_eq!(entry.mod_version.as_deref(), Some("1.2.6"));
+    assert!(
+        !entry.enabled,
+        "auto-sync on start must not override user-disabled mods"
+    );
 
     let _ = fs::remove_dir_all(&base);
     Ok(())
