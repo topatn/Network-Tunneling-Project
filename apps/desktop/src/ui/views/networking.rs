@@ -7,10 +7,11 @@ use crate::ui::commands::{
     delete_tailscale_invite_cmd, save_tailscale_port_cmd, save_tailscale_token_cmd,
 };
 use crate::ui::components::{
-    card_header, code_block, copy_field, form_grid, icon_danger_button, icon_primary_button,
-    icon_secondary_button, info_callout, list_row_split, section_card, section_heading,
-    segmented_tabs, status_badge, sub_heading, three_layer_status_panel, StatusTone, CARD_GAP,
-    INPUT_PORT_W, INPUT_STD_W, INPUT_WIDE_W,
+    action_bar, card_divider_heading, card_header, code_block, copy_field, form_grid,
+    grid_input_width, icon_danger_button, icon_primary_button, icon_secondary_button, info_callout,
+    inline_empty_state, inline_form_row, list_row_split, section_card, section_heading,
+    segmented_tabs, status_badge, sub_heading, sub_panel, three_layer_status_panel, StatusTone,
+    CARD_GAP, INPUT_PORT_W, INPUT_STD_W, INPUT_WIDE_W,
 };
 use crate::ui::icons::Icon;
 use crate::ui::state::{DesktopUiState, OverlayTab};
@@ -36,7 +37,7 @@ pub fn render_overlay_network(
     state: &mut DesktopUiState,
     worker: &BridgeWorker,
 ) {
-    ui.horizontal_wrapped(|ui| {
+    inline_form_row(ui, |ui| {
         segmented_tabs(
             ui,
             p,
@@ -166,21 +167,15 @@ fn render_tailscale_pane(
             }
         }
         ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
+        form_grid("tailscale_config_grid").show(ui, |ui| {
             ui.label(RichText::new("Overlay Listen Port:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.overlay_draft.tailscale_port)
-                    .desired_width(90.0),
+                    .desired_width(INPUT_PORT_W),
             );
-            if icon_secondary_button(ui, p, Icon::Save, "Save Port", true).clicked() {
-                let port: u16 = state
-                    .overlay_draft
-                    .tailscale_port
-                    .trim()
-                    .parse()
-                    .unwrap_or(25565);
-                worker.send(save_tailscale_port_cmd(port));
-            }
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_primary_button(ui, p, Icon::Play, "Start Tailscale Forwarder", true).clicked() {
                 let port: u16 = state
                     .overlay_draft
@@ -196,6 +191,15 @@ fn render_tailscale_pane(
                     body: Some(serde_json::json!({ "port": port })),
                 });
             }
+            if icon_secondary_button(ui, p, Icon::Save, "Save Port", true).clicked() {
+                let port: u16 = state
+                    .overlay_draft
+                    .tailscale_port
+                    .trim()
+                    .parse()
+                    .unwrap_or(25565);
+                worker.send(save_tailscale_port_cmd(port));
+            }
             if icon_danger_button(ui, p, Icon::Stop, "Stop Forwarder", active).clicked() {
                 worker.send(WorkerCommand::InvokeJson {
                     tag: "tailscale_stop".to_owned(),
@@ -204,18 +208,14 @@ fn render_tailscale_pane(
                     body: Some(serde_json::json!({})),
                 });
             }
-            if !share_admin_url.is_empty() {
-                ui.hyperlink_to("Open Tailscale Admin Console ↗", &share_admin_url);
-            }
         });
-        if !active_endpoints.is_empty() {
+        if !share_admin_url.is_empty() {
             ui.add_space(8.0);
-            ui.label(
-                RichText::new("Active Tailscale Endpoints:")
-                    .strong()
-                    .small()
-                    .color(p.text),
-            );
+            ui.hyperlink_to("Open Tailscale Admin Console ↗", &share_admin_url);
+        }
+        if !active_endpoints.is_empty() {
+            ui.add_space(10.0);
+            sub_heading(ui, p, "Active Tailscale Endpoints");
             for ep in &active_endpoints {
                 if copy_field(ui, p, "", ep) {
                     state.push_toast(format!("Copied {ep}"), false);
@@ -223,31 +223,30 @@ fn render_tailscale_pane(
             }
         }
         if !security_note.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             info_callout(ui, p, StatusTone::Info, Icon::Lock, &security_note);
         }
         if !acl_snippet.is_empty() {
-            ui.add_space(8.0);
-            egui::CollapsingHeader::new(
-                RichText::new("Recommended Least-Privilege Tailnet ACL JSON")
-                    .strong()
-                    .color(p.text),
-            )
-            .id_salt("tailscale_acl_snippet")
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                if code_block(
-                    ui,
-                    p,
-                    "tailscale_acl_scroll",
-                    "Tailnet ACL Policy JSON",
-                    &acl_snippet,
-                    160.0,
-                ) {
-                    state.push_toast("Copied Tailscale ACL snippet", false);
-                }
-            });
+            ui.add_space(12.0);
+            sub_panel(
+                ui,
+                p,
+                "tailscale_acl_snippet",
+                "Recommended Least-Privilege Tailnet ACL JSON",
+                false,
+                |ui| {
+                    if code_block(
+                        ui,
+                        p,
+                        "tailscale_acl_scroll",
+                        "Tailnet ACL Policy JSON",
+                        &acl_snippet,
+                        160.0,
+                    ) {
+                        state.push_toast("Copied Tailscale ACL snippet", false);
+                    }
+                },
+            );
         }
     });
 
@@ -276,14 +275,18 @@ fn render_tailscale_pane(
                 );
             },
         );
-        ui.horizontal_wrapped(|ui| {
+        let std_w = grid_input_width(ui, INPUT_STD_W);
+        form_grid("tailscale_token_grid").show(ui, |ui| {
             ui.label(RichText::new("API Token:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.overlay_draft.tailscale_token_input)
                     .password(true)
                     .hint_text("tskey-api-...")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(std_w),
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_primary_button(
                 ui,
                 p,
@@ -306,17 +309,24 @@ fn render_tailscale_pane(
                 });
             }
         });
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
+
+        card_divider_heading(ui, p, "Device Share Invites");
+        form_grid("tailscale_invite_grid").show(ui, |ui| {
             ui.label(RichText::new("Friend Email (opt):").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.overlay_draft.tailscale_invite_email)
-                    .desired_width(INPUT_STD_W),
+                    .hint_text("Optional recipient email")
+                    .desired_width(std_w),
             );
+            ui.end_row();
+            ui.label(RichText::new("Link Usage:").color(p.text));
             ui.checkbox(
                 &mut state.overlay_draft.tailscale_invite_multi_use,
-                "Multi-use link",
+                "Allow multiple friends to claim this link",
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_secondary_button(
                 ui,
                 p,
@@ -480,13 +490,14 @@ fn render_radmin_pane(
                 state.push_toast("Copied Radmin join address", false);
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
+        let std_w = grid_input_width(ui, INPUT_STD_W);
         form_grid("radmin_config_grid").show(ui, |ui| {
             ui.label(RichText::new("Radmin Network Name:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.overlay_draft.radmin_network_name)
                     .hint_text("Your Radmin VPN room name")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(std_w),
             );
             ui.end_row();
             ui.label(RichText::new("Room Password (Vault only):").color(p.text));
@@ -494,7 +505,7 @@ fn render_radmin_pane(
                 egui::TextEdit::singleline(&mut state.overlay_draft.radmin_password_input)
                     .password(true)
                     .hint_text("Never uploaded to control plane")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(std_w),
             );
             ui.end_row();
             ui.label(RichText::new("Overlay Listen Port:").color(p.text));
@@ -504,8 +515,22 @@ fn render_radmin_pane(
             );
             ui.end_row();
         });
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
+        action_bar(ui, |ui| {
+            if icon_primary_button(ui, p, Icon::Play, "Start Radmin Forwarder", true).clicked() {
+                let port: u16 = state
+                    .overlay_draft
+                    .radmin_port
+                    .trim()
+                    .parse()
+                    .unwrap_or(25566);
+                state.busy_label = Some("Starting Radmin forwarder...".to_owned());
+                worker.send(WorkerCommand::InvokeJson {
+                    tag: "radmin_start".to_owned(),
+                    method: "POST",
+                    path: "/api/engine/radmin/start".to_owned(),
+                    body: Some(serde_json::json!({ "port": port })),
+                });
+            }
             if icon_secondary_button(ui, p, Icon::Save, "Save Radmin Details", true).clicked() {
                 let port: u16 = state
                     .overlay_draft
@@ -543,21 +568,6 @@ fn render_radmin_pane(
                     body: Some(serde_json::json!({})),
                 });
             }
-            if icon_primary_button(ui, p, Icon::Play, "Start Radmin Forwarder", true).clicked() {
-                let port: u16 = state
-                    .overlay_draft
-                    .radmin_port
-                    .trim()
-                    .parse()
-                    .unwrap_or(25566);
-                state.busy_label = Some("Starting Radmin forwarder...".to_owned());
-                worker.send(WorkerCommand::InvokeJson {
-                    tag: "radmin_start".to_owned(),
-                    method: "POST",
-                    path: "/api/engine/radmin/start".to_owned(),
-                    body: Some(serde_json::json!({ "port": port })),
-                });
-            }
             if icon_danger_button(ui, p, Icon::Stop, "Stop Forwarder", active).clicked() {
                 worker.send(WorkerCommand::InvokeJson {
                     tag: "radmin_stop".to_owned(),
@@ -569,8 +579,8 @@ fn render_radmin_pane(
         });
 
         if let Some(pw) = state.overlay_draft.revealed_radmin_password.clone() {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            inline_form_row(ui, |ui| {
                 if copy_field(ui, p, "Vault Room Password:", &pw) {
                     state.push_toast("Copied Radmin room password", false);
                 }
@@ -580,7 +590,7 @@ fn render_radmin_pane(
             });
         }
         if !active_endpoints.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             sub_heading(ui, p, "Active Radmin Endpoints");
             for ep in &active_endpoints {
                 if copy_field(ui, p, "", ep) {
@@ -589,29 +599,29 @@ fn render_radmin_pane(
             }
         }
         if !security_note.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             info_callout(ui, p, StatusTone::Info, Icon::Lock, &security_note);
         }
-        ui.add_space(8.0);
-        egui::CollapsingHeader::new(
-            RichText::new("Assisted Manual Setup Guide (Zero GUI Automation)")
-                .strong()
-                .color(p.text),
-        )
-        .id_salt("radmin_setup_guide")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(
-                    "1. Open the Radmin VPN desktop app and create a private gaming network.\n\
-                     2. Record your room name and room password above (stored strictly in the encrypted local vault).\n\
-                     3. Click 'Start Radmin Forwarder' to bind your loopback game server to your 26.x.x.x Radmin adapter.\n\
-                     4. Share the Radmin Join Address (26.x.x.x:<port>) and room credentials with trusted friends.",
-                )
-                .small()
-                .color(p.text_muted),
-            );
-        });
+        ui.add_space(12.0);
+        sub_panel(
+            ui,
+            p,
+            "radmin_setup_guide",
+            "Assisted Manual Setup Guide (Zero GUI Automation)",
+            false,
+            |ui| {
+                ui.label(
+                    RichText::new(
+                        "1. Open the Radmin VPN desktop app and create a private gaming network.\n\
+                         2. Record your room name and room password above (stored strictly in the encrypted local vault).\n\
+                         3. Click 'Start Radmin Forwarder' to bind your loopback game server to your 26.x.x.x Radmin adapter.\n\
+                         4. Share the Radmin Join Address (26.x.x.x:<port>) and room credentials with trusted friends.",
+                    )
+                    .small()
+                    .color(p.text_muted),
+                );
+            },
+        );
     });
 }
 
@@ -701,12 +711,14 @@ pub fn render_web_panel(
             ui.add_space(8.0);
         }
 
+        let wide_w = grid_input_width(ui, INPUT_WIDE_W);
+        let std_w = grid_input_width(ui, INPUT_STD_W);
         form_grid("web_panel_grid").show(ui, |ui| {
             ui.label(RichText::new("Control Plane URL:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.web_panel_draft.control_plane_url)
                     .hint_text("https://your-panel-host")
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(wide_w),
             );
             ui.end_row();
             ui.label(RichText::new("Host Agent Token (Vault):").color(p.text));
@@ -714,33 +726,33 @@ pub fn render_web_panel(
                 egui::TextEdit::singleline(&mut state.web_panel_draft.agent_token_input)
                     .password(true)
                     .hint_text("gtt_ha_...")
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(wide_w),
             );
             ui.end_row();
             ui.label(RichText::new("Host Agent ID (optional):").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.web_panel_draft.host_agent_id)
                     .hint_text("UUID from panel pairing screen (optional)")
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(wide_w),
             );
             ui.end_row();
             ui.label(RichText::new("Server ID (optional):").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.web_panel_draft.server_id)
                     .hint_text("UUID of linked panel server (optional)")
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(wide_w),
             );
             ui.end_row();
             ui.label(RichText::new("Server Slug:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.web_panel_draft.server_slug)
                     .hint_text("Server slug from My Servers")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(std_w),
             );
             ui.end_row();
             ui.label(RichText::new("Preferred Transport:").color(p.text));
             egui::ComboBox::from_id_salt("agent_pref_transport")
-                .width(INPUT_STD_W)
+                .width(std_w)
                 .selected_text(&state.web_panel_draft.preferred_transport)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
@@ -756,7 +768,7 @@ pub fn render_web_panel(
                 });
             ui.end_row();
             ui.label(RichText::new("Idle Auto-Stop:").color(p.text));
-            ui.horizontal(|ui| {
+            inline_form_row(ui, |ui| {
                 ui.checkbox(
                     &mut state.web_panel_draft.idle_shutdown_enabled,
                     "Enabled (minutes):",
@@ -769,8 +781,7 @@ pub fn render_web_panel(
             ui.end_row();
         });
 
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
+        action_bar(ui, |ui| {
             if icon_primary_button(
                 ui,
                 p,
@@ -818,16 +829,22 @@ pub fn render_web_panel(
                     .trim()
                     .parse()
                     .unwrap_or(15);
+                let mut body = serde_json::json!({
+                    "preferred_transport": state.web_panel_draft.preferred_transport,
+                    "idle_shutdown_enabled": state.web_panel_draft.idle_shutdown_enabled,
+                    "idle_shutdown_minutes": mins,
+                });
+                if let Some(obj) = body.as_object_mut() {
+                    let slug_trim = state.web_panel_draft.server_slug.trim();
+                    if !slug_trim.is_empty() {
+                        obj.insert("server_slug".to_owned(), serde_json::json!(slug_trim));
+                    }
+                }
                 worker.send(WorkerCommand::InvokeJson {
                     tag: "agent_config".to_owned(),
                     method: "POST",
                     path: "/api/engine/agent/config".to_owned(),
-                    body: Some(serde_json::json!({
-                        "server_slug": state.web_panel_draft.server_slug.trim(),
-                        "preferred_transport": state.web_panel_draft.preferred_transport,
-                        "idle_shutdown_enabled": state.web_panel_draft.idle_shutdown_enabled,
-                        "idle_shutdown_minutes": mins,
-                    })),
+                    body: Some(body),
                 });
             }
             if icon_danger_button(ui, p, Icon::Trash, "Unpair", paired).clicked() {
@@ -856,7 +873,7 @@ pub fn render_web_panel(
             .cloned()
             .unwrap_or_default();
         if pending.is_empty() {
-            ui.label(RichText::new("No pending friend start requests.").color(p.text_muted));
+            inline_empty_state(ui, p, Icon::ShieldUser, "No pending friend start requests.");
         } else {
             for cmd in pending {
                 let cmd_id = cmd.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -930,11 +947,11 @@ pub fn render_relay_tunnel(
             "Relay Tunnel Controls (QUIC TCP/UDP Forwarding)",
             None,
         );
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
+        let mode_w = grid_input_width(ui, INPUT_STD_W);
+        form_grid("relay_mode_grid").show(ui, |ui| {
             ui.label(RichText::new("Connectivity Mode:").color(p.text));
             egui::ComboBox::from_id_salt("relay_start_mode_combo")
-                .width(220.0)
+                .width(mode_w)
                 .selected_text(if state.relay_start_mode == "TailscaleNodeShare" {
                     "TailscaleNodeShare (Overlay)"
                 } else {
@@ -952,9 +969,9 @@ pub fn render_relay_tunnel(
                         "TailscaleNodeShare (Overlay)",
                     );
                 });
+            ui.end_row();
         });
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
+        action_bar(ui, |ui| {
             if is_active {
                 if icon_danger_button(ui, p, Icon::Stop, "Stop Tunnel", true).clicked()
                     && state.request_stop_tunnel()
@@ -994,7 +1011,7 @@ pub fn render_relay_tunnel(
             }
         });
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if let Some(st) = state.status.clone() {
             if let Some(rtt) = st.last_rtt_ms {
                 ui.label(
@@ -1007,11 +1024,12 @@ pub fn render_relay_tunnel(
                 );
             }
             if st.public_endpoints.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Start the tunnel to allocate a public relay address for guests.",
-                    )
-                    .color(p.text_muted),
+                ui.add_space(6.0);
+                inline_empty_state(
+                    ui,
+                    p,
+                    Icon::Tunnel,
+                    "Start the tunnel to allocate a public relay address for guests.",
                 );
             } else {
                 ui.add_space(6.0);

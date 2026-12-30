@@ -276,10 +276,12 @@ pub fn mojang_download_cmd(
     }
 }
 
-/// Build `POST /api/engine/server/provision` (`ProvisionServerRequestDto` uses `jar_path`).
+/// Build `POST /api/engine/server/provision` (`ProvisionServerRequestDto` uses `jar_path` and
+/// optional `expected_sha256`).
 pub fn managed_provision_cmd(
     profile_id: &str,
     jar_path: Option<&str>,
+    expected_sha256: Option<&str>,
     accept_eula: bool,
 ) -> WorkerCommand {
     let mut body = serde_json::json!({
@@ -289,6 +291,11 @@ pub fn managed_provision_cmd(
     if let Some(p) = jar_path.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("jar_path".to_owned(), serde_json::json!(p));
+        }
+    }
+    if let Some(sha) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("expected_sha256".to_owned(), serde_json::json!(sha));
         }
     }
     WorkerCommand::InvokeJson {

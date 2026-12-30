@@ -3,10 +3,10 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::ui::components::{
-    accent_section_card, card_header, chip_button, code_block, copy_field, form_grid, game_badge,
-    icon_danger_button, icon_primary_button, icon_secondary_button, info_callout, list_row,
-    list_row_split, section_card, section_heading, status_badge, StatusTone, CARD_GAP,
-    INPUT_PORT_W, INPUT_STD_W,
+    accent_section_card, action_bar, card_header, chip_button, chip_row, code_block, copy_field,
+    form_grid, game_badge, icon_danger_button, icon_primary_button, icon_secondary_button,
+    info_callout, inline_empty_state, list_row, list_row_split, section_card, section_heading,
+    status_badge, StatusTone, CARD_GAP, INPUT_PORT_W, INPUT_STD_W,
 };
 use crate::ui::icons::Icon;
 use crate::ui::state::{
@@ -21,7 +21,6 @@ pub fn render_invitations(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState
     // Verbatim privacy disclosure callout (`docs/privacy-notice.md` §5.2)
     accent_section_card(ui, p, p.info, |ui| {
         section_heading(ui, p, Icon::Lock, "Privacy & Encryption Note", None);
-        ui.add_space(4.0);
         ui.label(RichText::new(SHARING_PRIVACY_NOTE).color(p.text));
     });
 
@@ -79,18 +78,19 @@ pub fn render_invitations(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState
             );
             ui.end_row();
         });
-        ui.add_space(10.0);
-        if icon_primary_button(ui, p, Icon::Plus, "Create Invitation", true).clicked() {
-            match state.create_local_invitation() {
-                Ok(_) => {
-                    state.error_banner = None;
-                    state.push_toast("Created scoped invitation", false);
-                }
-                Err(err) => {
-                    state.error_banner = Some(err);
+        action_bar(ui, |ui| {
+            if icon_primary_button(ui, p, Icon::Plus, "Create Invitation", true).clicked() {
+                match state.create_local_invitation() {
+                    Ok(_) => {
+                        state.error_banner = None;
+                        state.push_toast("Created scoped invitation", false);
+                    }
+                    Err(err) => {
+                        state.error_banner = Some(err);
+                    }
                 }
             }
-        }
+        });
     });
 
     ui.add_space(CARD_GAP);
@@ -98,7 +98,12 @@ pub fn render_invitations(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState
     section_card(ui, p, |ui| {
         section_heading(ui, p, Icon::Invite, "Active & Past Invitations", None);
         if state.invitations.is_empty() {
-            ui.label(RichText::new("No invitations created in this session.").color(p.text_muted));
+            inline_empty_state(
+                ui,
+                p,
+                Icon::Invite,
+                "No invitations created in this session.",
+            );
         } else {
             for inv in state.invitations.clone() {
                 list_row_split(
@@ -151,7 +156,7 @@ pub fn render_invitations(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState
             None,
         );
         if state.admissions.is_empty() {
-            ui.label(RichText::new("No guests currently admitted.").color(p.text_muted));
+            inline_empty_state(ui, p, Icon::ShieldUser, "No guests currently admitted.");
         } else {
             for adm in state.admissions.clone() {
                 list_row_split(
@@ -275,8 +280,11 @@ pub fn render_invitations(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState
                     ui,
                     p,
                     |ui| {
-                        game_badge(ui, p, profile_id);
-                        ui.label(RichText::new(&text).small().color(p.text));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            game_badge(ui, p, profile_id);
+                            ui.label(RichText::new(&text).small().color(p.text));
+                        });
                     },
                     |ui| {
                         if icon_secondary_button(ui, p, Icon::Copy, "Copy", true).clicked() {
@@ -294,8 +302,7 @@ pub fn render_invitations(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState
                 Icon::Info,
                 "Start a Relay Tunnel or an Overlay Network forwarder (Tailscale / Radmin) to populate live join addresses you can copy and send to friends.",
             );
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
+            action_bar(ui, |ui| {
                 if icon_primary_button(ui, p, Icon::Overlay, "Open Overlay Network", true).clicked()
                 {
                     state.active_view = NavView::OverlayNetwork;
@@ -346,8 +353,9 @@ pub fn render_troubleshooter(
                         if ok { "Pass" } else { "Attention" },
                     );
                     ui.label(RichText::new(title).strong().color(p.text));
-                    ui.label(RichText::new(detail).small().color(p.text_muted));
                 });
+                ui.add_space(4.0);
+                ui.label(RichText::new(detail).small().color(p.text_muted));
             });
         }
     });
@@ -388,7 +396,7 @@ pub fn render_troubleshooter(
         let filter = state.global_filter.trim().to_ascii_lowercase();
         let selected = lookup_error_guidance(&state.selected_error_code);
 
-        ui.horizontal_wrapped(|ui| {
+        chip_row(ui, |ui| {
             for entry in ERROR_CATALOG {
                 if !filter.is_empty()
                     && !entry.code.contains(&filter)

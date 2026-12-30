@@ -262,6 +262,22 @@ pub fn apply_egui_theme(ctx: &egui::Context, resolved: ResolvedTheme) {
 
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.window_stroke = Stroke::new(1.0, p.control_border);
+    let shadow_alpha = match resolved {
+        ResolvedTheme::Light => 26,
+        ResolvedTheme::Dark => 84,
+    };
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(shadow_alpha),
+    };
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 12,
+        spread: 0,
+        color: Color32::from_black_alpha(shadow_alpha),
+    };
 
     let hover_fill = tint(p.raised, p.accent, 0.09);
 

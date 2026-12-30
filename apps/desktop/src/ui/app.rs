@@ -199,10 +199,15 @@ impl GttDesktopApp {
                 ui.separator();
                 ui.add_space(10.0);
 
-                // Navigation Menu with custom vector icons, left active accent bar & pill badges
+                // Navigation Menu with custom vector icons, left active accent bar & pill badges.
+                // Reserve space for the bottom footer so nav items scroll cleanly above it and
+                // never overlap the hostname or Theme controls on shorter windows.
+                let footer_reserve = if compact { 56.0 } else { 92.0 };
+                let nav_max_h = (ui.available_height() - footer_reserve).max(120.0);
                 let mut last_section = "";
                 ScrollArea::vertical()
                     .id_salt("sidebar_nav_scroll")
+                    .max_height(nav_max_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
@@ -230,8 +235,11 @@ impl GttDesktopApp {
 
                             if ui.is_rect_visible(rect) {
                                 let hovered = resp.hovered();
+                                let pressed = resp.is_pointer_button_down_on();
                                 let bg = if selected {
                                     tint(p.surface, p.accent, 0.16)
+                                } else if pressed {
+                                    tint(p.surface, p.accent, 0.14)
                                 } else if hovered {
                                     tint(p.surface, p.accent, 0.08)
                                 } else {
@@ -260,9 +268,17 @@ impl GttDesktopApp {
                                     );
                                     paint_icon(painter, ir, icon, fg);
 
-                                    let font = FontId::proportional(13.5);
-                                    let galley =
-                                        painter.layout_no_wrap(view.title().to_owned(), font, fg);
+                                    let nav_text = if selected {
+                                        RichText::new(view.title()).size(13.5).strong().color(fg)
+                                    } else {
+                                        RichText::new(view.title()).size(13.5).color(fg)
+                                    };
+                                    let galley = egui::WidgetText::from(nav_text).into_galley(
+                                        ui,
+                                        Some(egui::TextWrapMode::Extend),
+                                        f32::INFINITY,
+                                        egui::TextStyle::Body,
+                                    );
                                     painter.galley(
                                         Pos2::new(
                                             rect.min.x + 42.0,
@@ -321,7 +337,64 @@ impl GttDesktopApp {
 
                 // Sidebar footer (Theme switcher + account)
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    if !compact {
+                    if compact {
+                        let theme_icon = match self.state.theme_mode {
+                            ThemeMode::Light => Icon::Sun,
+                            ThemeMode::Dark => Icon::Moon,
+                            ThemeMode::System => Icon::Monitor,
+                        };
+                        let (btn_rect, btn_resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 38.0),
+                            Sense::click(),
+                        );
+                        let btn_resp = btn_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "Theme: {} — click to switch",
+                                self.state.theme_mode.label()
+                            ));
+                        if ui.is_rect_visible(btn_rect) {
+                            let bg = if btn_resp.is_pointer_button_down_on() {
+                                tint(p.surface, p.accent, 0.16)
+                            } else if btn_resp.hovered() {
+                                tint(p.surface, p.accent, 0.10)
+                            } else {
+                                p.raised
+                            };
+                            let painter = ui.painter();
+                            painter.rect_filled(btn_rect, CornerRadius::same(7), bg);
+                            painter.rect_stroke(
+                                btn_rect,
+                                CornerRadius::same(7),
+                                Stroke::new(1.0, p.border),
+                                egui::StrokeKind::Inside,
+                            );
+                            paint_icon(
+                                painter,
+                                Rect::from_center_size(btn_rect.center(), Vec2::splat(16.5)),
+                                theme_icon,
+                                p.text,
+                            );
+                        }
+                        if btn_resp.clicked() {
+                            self.state.theme_mode = match self.state.theme_mode {
+                                ThemeMode::System => ThemeMode::Light,
+                                ThemeMode::Light => ThemeMode::Dark,
+                                ThemeMode::Dark => ThemeMode::System,
+                            };
+                            let prefs = UiPrefs {
+                                theme: self.state.theme_mode,
+                                onboarding_completed: self.state.onboarding_completed,
+                            };
+                            let _ = prefs.save(&self.data_root);
+                            self.state.push_toast(
+                                format!("Theme set to {}", self.state.theme_mode.label()),
+                                false,
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.separator();
+                    } else {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             let theme_icon = match self.state.theme_mode {
@@ -366,11 +439,14 @@ impl GttDesktopApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             draw_icon(ui, Icon::ShieldUser, 14.5, p.accent);
-                            ui.label(
-                                RichText::new(&self.state.account_display_name)
-                                    .strong()
-                                    .small()
-                                    .color(p.text),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&self.state.account_display_name)
+                                        .strong()
+                                        .small()
+                                        .color(p.text),
+                                )
+                                .truncate(),
                             );
                         });
                     }
@@ -418,7 +494,7 @@ impl GttDesktopApp {
         }
     }
 
-    fn render_top_bar(&mut self, ui: &mut egui::Ui, p: GttPalette, compact: bool) {
+    fn render_top_bar(&mut self, ui: &mut egui::Ui, p: GttPalette, _compact: bool) {
         egui::Panel::top("gtt_top_bar")
             .exact_size(58.0)
             .frame(
@@ -428,6 +504,18 @@ impl GttDesktopApp {
                     .inner_margin(Margin::symmetric(20, 10)),
             )
             .show(ui, |ui| {
+                let bar_w = ui.available_width();
+                let show_profile_pill = bar_w >= 840.0;
+                let show_busy_text = bar_w >= 920.0;
+                let show_sync_label = bar_w >= 700.0;
+                let search_w = if bar_w < 620.0 {
+                    96.0
+                } else if bar_w < 780.0 {
+                    128.0
+                } else {
+                    160.0
+                };
+
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     draw_icon(ui, Icon::for_nav(self.state.active_view), 18.0, p.accent);
@@ -437,7 +525,7 @@ impl GttDesktopApp {
                             .size(17.5)
                             .color(p.text),
                     );
-                    if !compact {
+                    if show_profile_pill {
                         Frame::NONE
                             .fill(p.raised)
                             .stroke(Stroke::new(1.0, p.border))
@@ -454,7 +542,7 @@ impl GttDesktopApp {
                     }
                     if let Some(busy) = &self.state.busy_label {
                         ui.spinner();
-                        if !compact {
+                        if show_busy_text {
                             ui.label(RichText::new(busy).small().color(p.info));
                         }
                     }
@@ -465,7 +553,7 @@ impl GttDesktopApp {
                             self.state.busy_label = Some("Refreshing...".to_owned());
                             self.worker.send(WorkerCommand::RefreshOverview);
                         }
-                        if !compact {
+                        if show_sync_label {
                             ui.label(
                                 RichText::new(&self.state.last_synced_label)
                                     .small()
@@ -482,8 +570,8 @@ impl GttDesktopApp {
                                     p.accent
                                 },
                             ))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 5))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(10, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 7.0;
@@ -501,7 +589,7 @@ impl GttDesktopApp {
                                         egui::TextEdit::singleline(&mut self.state.global_filter)
                                             .frame(Frame::NONE)
                                             .hint_text("Filter...")
-                                            .desired_width(if compact { 112.0 } else { 156.0 }),
+                                            .desired_width(search_w),
                                     );
                                     if !self.state.global_filter.is_empty() {
                                         let (clear_rect, clear_resp) = ui
@@ -527,10 +615,10 @@ impl GttDesktopApp {
                 });
             });
     }
-}
 
-impl eframe::App for GttDesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Render the full desktop shell (sidebar, top bar, central workspace, modal, toasts).
+    /// Exposed publicly so headless layout regression tests can verify real full-shell geometry.
+    pub fn render_shell(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.worker.attach_context(&ctx);
         self.process_worker_events();
@@ -727,5 +815,21 @@ impl eframe::App for GttDesktopApp {
         }
 
         render_toasts(&ctx, palette, &self.state.toasts);
+    }
+
+    /// Navigate directly to a view (helper for layout regression tests).
+    pub fn set_active_view_for_test(&mut self, view: NavView) {
+        self.state.active_view = view;
+    }
+
+    /// Borrow mutable UI state (helper for full-shell layout regression tests).
+    pub fn state_mut_for_test(&mut self) -> &mut DesktopUiState {
+        &mut self.state
+    }
+}
+
+impl eframe::App for GttDesktopApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_shell(ui);
     }
 }

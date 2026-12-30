@@ -223,6 +223,56 @@ impl Registry {
         })
     }
 
+    /// Parse and validate profiles directly from in-memory `(name, json)` entries, applying the
+    /// same file-count, byte-size, schema, cross-field, and duplicate-ID bounds as
+    /// [`Registry::load_dir`].
+    pub fn load_entries(entries: &[(&str, &str)]) -> Result<Self, RegistryError> {
+        if entries.is_empty() {
+            return Err(RegistryError::Empty {
+                path: PathBuf::from("<embedded>"),
+            });
+        }
+        if entries.len() > MAX_PROFILE_FILES {
+            return Err(RegistryError::TooManyFiles {
+                found: entries.len(),
+                limit: MAX_PROFILE_FILES,
+            });
+        }
+
+        let mut loaded: Vec<(String, Profile)> = Vec::with_capacity(entries.len());
+        for &(name, text) in entries {
+            let size = u64::try_from(text.len()).unwrap_or(u64::MAX);
+            if size > MAX_PROFILE_BYTES {
+                return Err(RegistryError::TooLarge {
+                    name: name.to_owned(),
+                    size,
+                    limit: MAX_PROFILE_BYTES,
+                });
+            }
+            let profile: Profile =
+                serde_json::from_str(text).map_err(|e| RegistryError::Malformed {
+                    name: name.to_owned(),
+                    detail: e.to_string(),
+                })?;
+            validate::validate(&profile).map_err(|error| RegistryError::Invalid {
+                name: name.to_owned(),
+                error,
+            })?;
+            if let Some((first, _)) = loaded.iter().find(|(_, p)| p.id == profile.id) {
+                return Err(RegistryError::DuplicateId {
+                    id: profile.id.clone(),
+                    first: first.clone(),
+                    second: name.to_owned(),
+                });
+            }
+            loaded.push((name.to_owned(), profile));
+        }
+
+        Ok(Self {
+            profiles: loaded.into_iter().map(|(_, p)| p).collect(),
+        })
+    }
+
     /// Every loaded profile, in filename order.
     pub fn profiles(&self) -> &[Profile] {
         &self.profiles

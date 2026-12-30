@@ -109,6 +109,7 @@ body {
   display: flex;
   align-items: center;
   gap: var(--gtt-space-2);
+  flex-wrap: wrap;
 }
 
 .nav-link {
@@ -263,7 +264,7 @@ body {
 
 .grid-servers {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
   gap: var(--gtt-space-4);
   margin-bottom: var(--gtt-space-5);
 }
@@ -295,7 +296,7 @@ body {
 
 .grid-two {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: var(--gtt-space-4);
 }
 
@@ -529,6 +530,7 @@ body {
 .tabs {
   display: flex;
   gap: var(--gtt-space-2);
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   margin-bottom: var(--gtt-space-4);
 }
@@ -711,6 +713,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: var(--gtt-space-2);
+  flex-wrap: wrap;
   padding: var(--gtt-space-3);
   cursor: pointer;
   font-weight: 600;

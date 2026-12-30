@@ -265,10 +265,15 @@ fn tailscale_token_terraria_tmodloader_eula_backups_and_delete_contracts() -> Te
         .map(|e| e.contains("allow-listed") || e.contains("Mojang"))
         .unwrap_or(false));
 
-    // Bug #5 & #7: Managed provision (`jar_path`) & backup (`backup_id`) payloads
+    // Bug #5 & #7: Managed provision (`jar_path`, `expected_sha256`) & backup (`backup_id`) payloads
     let prov = run_cmd(
         &bridge,
-        managed_provision_cmd("minecraft-java", Some("C:\\nonexistent\\server.jar"), true),
+        managed_provision_cmd(
+            "minecraft-java",
+            Some("C:\\nonexistent\\server.jar"),
+            None,
+            true,
+        ),
     );
     // Must fail because the specified `jar_path` doesn't exist (proving `jar_path` was honored!)
     assert!(prov.is_err());
@@ -525,5 +530,195 @@ fn restored_legacy_parity_commands_roundtrip() -> TestResult {
         "delete_files=false must keep world files on disk"
     );
 
+    Ok(())
+}
+
+/// Repro for Bug #1: standalone `gtt-desktop.exe` launched outside the repository directory
+/// (where `profiles/` is not on disk) must still load all 6 embedded game profiles.
+#[test]
+fn repro_bug1_standalone_profiles_load_without_repo_cwd() -> TestResult {
+    let exe = env!("CARGO_BIN_EXE_gtt-desktop");
+    let isolated_dir = TempDirGuard::new("standalone-cwd")?;
+    let out = std::process::Command::new(exe)
+        .arg("--self-check")
+        .current_dir(&isolated_dir.0)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "--self-check failed outside repo: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(
+        parsed.get("profiles").and_then(|v| v.as_u64()),
+        Some(6),
+        "standalone exe outside repo must load all 6 embedded profiles, got: {parsed}"
+    );
+    Ok(())
+}
+
+/// Repro for Bug #2: `POST /api/engine/agent/pair` must persist `server_slug` and
+/// `preferred_transport`, and `POST /api/engine/agent/config` must tolerate an empty `server_slug`
+/// without returning HTTP 400.
+#[test]
+fn repro_bug2_agent_pair_and_empty_slug_config_roundtrip() -> TestResult {
+    let tmp = TempDirGuard::new("agent-pair")?;
+    let bridge = EngineBridge::new_with_local_app_data(tmp.0.clone())?;
+
+    let pair_resp = bridge.invoke_json(
+        "POST",
+        "/api/engine/agent/pair",
+        Some(&serde_json::json!({
+            "control_plane_url": "https://panel.example.org",
+            "agent_token": "gtt_ha_repro_token_123456",
+            "server_slug": "weekend-smp",
+            "preferred_transport": "radmin"
+        })),
+    )?;
+    assert_eq!(pair_resp.get("ok").and_then(|v| v.as_bool()), Some(true));
+
+    let status = bridge.invoke_json("GET", "/api/engine/agent/status", None)?;
+    assert_eq!(
+        status.get("server_slug").and_then(|v| v.as_str()),
+        Some("weekend-smp"),
+        "pair must persist server_slug: {status}"
+    );
+    assert_eq!(
+        status.get("preferred_transport").and_then(|v| v.as_str()),
+        Some("radmin"),
+        "pair must persist preferred_transport: {status}"
+    );
+
+    // Saving agent config when user leaves server_slug blank must succeed and update other fields.
+    let cfg_resp = bridge.invoke_json(
+        "POST",
+        "/api/engine/agent/config",
+        Some(&serde_json::json!({
+            "server_slug": "",
+            "preferred_transport": "tailscale",
+            "idle_shutdown_enabled": false,
+            "idle_shutdown_minutes": 30
+        })),
+    )?;
+    assert_eq!(cfg_resp.get("ok").and_then(|v| v.as_bool()), Some(true));
+
+    let status2 = bridge.invoke_json("GET", "/api/engine/agent/status", None)?;
+    assert_eq!(
+        status2
+            .get("idle_shutdown_minutes")
+            .and_then(|v| v.as_u64()),
+        Some(30)
+    );
+    Ok(())
+}
+
+/// Repro for Bug #3: `POST /api/engine/server/backup` must return `backup_id` so the UI's
+/// Restore Backup list populates immediately after creating a backup.
+#[test]
+fn repro_bug3_managed_backup_returns_backup_id_for_ui_restore_list() -> TestResult {
+    let tmp = TempDirGuard::new("managed-backup-id")?;
+    let bridge = EngineBridge::new_with_local_app_data(tmp.0.clone())?;
+
+    // Seed a managed server world file so backup succeeds deterministically.
+    let world_dir = tmp
+        .0
+        .join("GTT")
+        .join("servers")
+        .join("minecraft-java")
+        .join("world");
+    fs::create_dir_all(&world_dir)?;
+    fs::write(world_dir.join("level.dat"), b"repro-managed-world")?;
+
+    let payload = run_cmd(
+        &bridge,
+        managed_backup_cmd("minecraft-java", Some("repro-bkp-1")),
+    )?;
+    assert_eq!(
+        payload.get("backup_id").and_then(|v| v.as_str()),
+        Some("repro-bkp-1"),
+        "managed backup response must include backup_id: {payload}"
+    );
+
+    let mut ui_state = gtt_desktop::ui::state::DesktopUiState::new(
+        bridge.list_profiles(),
+        gtt_desktop::ui::theme::ThemeMode::Dark,
+        true,
+    );
+    let _ = ui_state.apply_json_success("managed_backup", payload);
+    assert!(
+        ui_state
+            .managed_draft
+            .backup_ids
+            .iter()
+            .any(|id| id == "repro-bkp-1"),
+        "UI managed_draft.backup_ids must contain newly created backup_id"
+    );
+    Ok(())
+}
+
+/// Repro for Bug #4: `provision_server` must never contain a hardcoded developer username path
+/// and must honor an explicit user-supplied `expected_sha256` when verifying a local `server.jar`.
+#[test]
+fn repro_bug4_managed_provision_honors_expected_sha256_and_no_dev_path() -> TestResult {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("could not resolve workspace root")?
+        .to_path_buf();
+    let bridge_src = fs::read_to_string(repo_root.join("apps/desktop/src/engine_bridge.rs"))?;
+    assert!(
+        !bridge_src.contains(r"C:\Users\chris"),
+        "production engine_bridge.rs must not contain hardcoded developer path C:\\Users\\chris"
+    );
+
+    let tmp = TempDirGuard::new("managed-sha256")?;
+    let bridge = EngineBridge::new_with_local_app_data(tmp.0.clone())?;
+    let jar_path = tmp.0.join("custom-server.jar");
+    let jar_bytes = b"deterministic-custom-minecraft-server-jar-bytes";
+    fs::write(&jar_path, jar_bytes)?;
+
+    // Compute exact SHA-256 of `jar_bytes` using sha2.
+    let expected_hex = {
+        use sha2::{Digest as _, Sha256};
+        let digest = Sha256::digest(jar_bytes);
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            hex.push_str(&format!("{b:02x}"));
+        }
+        hex
+    };
+
+    // Provisioning with the matching user-supplied expected_sha256 must verify and succeed!
+    let ok_resp = bridge.invoke_json(
+        "POST",
+        "/api/engine/server/provision",
+        Some(&serde_json::json!({
+            "profile_id": "minecraft-java",
+            "jar_path": jar_path.to_string_lossy(),
+            "expected_sha256": expected_hex,
+            "accept_eula": true
+        })),
+    );
+    assert!(
+        ok_resp.is_ok(),
+        "provision_server with matching user-supplied expected_sha256 must succeed, got: {ok_resp:?}"
+    );
+
+    // Provisioning with a mismatched expected_sha256 must be rejected!
+    let wrong_hex = "0".repeat(64);
+    let bad_resp = bridge.invoke_json(
+        "POST",
+        "/api/engine/server/provision",
+        Some(&serde_json::json!({
+            "profile_id": "minecraft-java",
+            "jar_path": jar_path.to_string_lossy(),
+            "expected_sha256": wrong_hex,
+            "accept_eula": true
+        })),
+    );
+    assert!(
+        bad_resp.is_err(),
+        "provision_server with mismatched expected_sha256 must fail"
+    );
     Ok(())
 }

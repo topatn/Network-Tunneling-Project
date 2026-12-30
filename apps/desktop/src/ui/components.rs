@@ -26,12 +26,55 @@ pub const INPUT_STD_W: f32 = 300.0;
 /// Standard width for file paths, URLs, and SHA-256 inputs.
 pub const INPUT_WIDE_W: f32 = 400.0;
 
+/// Compute a responsive width for a right-column input inside [`form_grid`] so wide text fields
+/// never overflow past the card's right border at narrower (`720–960 px`) window sizes.
+pub fn grid_input_width(ui: &Ui, preferred: f32) -> f32 {
+    (ui.available_width() - FORM_LABEL_WIDTH - 24.0).clamp(150.0, preferred)
+}
+
+/// Compute a responsive width for an input sitting beside action button(s) in a horizontal row.
+pub fn row_input_width(ui: &Ui, reserve_other: f32, preferred: f32) -> f32 {
+    (ui.available_width() - reserve_other).clamp(160.0, preferred)
+}
+
+/// Standard horizontal spacing between adjacent action buttons in an [`action_bar`].
+pub const BUTTON_GAP_X: f32 = 14.0;
+/// Standard vertical spacing between wrapped rows in an [`action_bar`].
+pub const BUTTON_GAP_Y: f32 = 10.0;
+
 /// Build a standardized 2-column form grid so label columns align consistently across every card.
 pub fn form_grid(id_salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Grid {
     egui::Grid::new(id_salt)
         .num_columns(2)
         .min_col_width(FORM_LABEL_WIDTH)
         .spacing([20.0, 12.0])
+}
+
+/// Render a consistently spaced wrapped row of action buttons (`14 px` horizontal × `10 px`
+/// vertical gap, `12 px` top clearance) so button bars feel uniform across every view.
+pub fn action_bar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
+        add_contents(ui);
+    });
+}
+
+/// Render a consistently spaced wrapped inline row mixing labels, inputs, and action buttons
+/// (`12 px` horizontal × `10 px` vertical gap).
+pub fn inline_form_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
+        add_contents(ui);
+    });
+}
+
+/// Render a consistently spaced wrapped row of pill chip buttons (`10 px` × `10 px` gap).
+pub fn chip_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+        add_contents(ui);
+    });
 }
 
 /// Semantic status tone mapped to `DESIGN.md` §2 tokens.
@@ -124,6 +167,18 @@ pub fn managed_server_tone(state: &str) -> StatusTone {
     }
 }
 
+/// Soft elevation shadow for level-1 raised cards (adapts subtly to Light vs Dark palettes
+/// without modifying any `DESIGN.md` WCAG AA foreground/background color token).
+fn card_shadow(p: GttPalette) -> egui::Shadow {
+    let is_light = p.bg.r() > 128;
+    egui::Shadow {
+        offset: [0, 2],
+        blur: if is_light { 10 } else { 12 },
+        spread: 0,
+        color: Color32::from_black_alpha(if is_light { 16 } else { 42 }),
+    }
+}
+
 /// Render a raised level-1 card (`DESIGN.md` §5, §7) that cleanly spans the full column width.
 pub fn section_card<R>(
     ui: &mut Ui,
@@ -134,6 +189,7 @@ pub fn section_card<R>(
         .fill(p.raised)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(10))
+        .shadow(card_shadow(p))
         .inner_margin(Margin::same(20))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -152,6 +208,7 @@ pub fn accent_section_card<R>(
         .fill(p.raised)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(10))
+        .shadow(card_shadow(p))
         .inner_margin(Margin {
             left: 22,
             right: 20,
@@ -214,8 +271,9 @@ pub fn card_header(
         ui.painter()
             .layout_no_wrap(title.to_owned(), FontId::proportional(16.5), p.text);
     let title_needed = 18.0 + 12.0 + title_galley.size().x;
-    // Reserve generous room so side-by-side trailing controls never collide with the title.
-    let fits_side_by_side = avail_w >= title_needed + 380.0;
+    // Reserve generous room so side-by-side trailing controls (up to 2 buttons + 1 badge)
+    // never collide with the card title.
+    let fits_side_by_side = avail_w >= title_needed + 540.0;
 
     if fits_side_by_side {
         ui.horizontal(|ui| {
@@ -223,7 +281,7 @@ pub fn card_header(
             draw_icon(ui, icon, 18.0, p.accent);
             ui.label(RichText::new(title).strong().size(16.5).color(p.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.x = BUTTON_GAP_X;
                 trailing(ui);
             });
         });
@@ -235,7 +293,7 @@ pub fn card_header(
         });
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+            ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
             trailing(ui);
         });
     }
@@ -271,7 +329,7 @@ pub fn list_row_split(
                     },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().item_spacing.x = BUTTON_GAP_X;
                     actions(ui);
                 });
             });
@@ -282,7 +340,7 @@ pub fn list_row_split(
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+                ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
                 actions(ui);
             });
         }
@@ -293,6 +351,59 @@ pub fn list_row_split(
 pub fn sub_heading(ui: &mut Ui, p: GttPalette, title: &str) {
     ui.label(RichText::new(title).strong().size(14.0).color(p.text));
     ui.add_space(6.0);
+}
+
+/// Render a uniform hairline divider + sub-section heading inside a card so multi-section cards
+/// share identical vertical rhythm (`16 px` -> separator -> `12 px` -> heading).
+pub fn card_divider_heading(ui: &mut Ui, p: GttPalette, title: &str) {
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(12.0);
+    sub_heading(ui, p, title);
+}
+
+/// Render a unified collapsible framed sub-panel (`p.surface`, `8 px` radius, crisp border) so
+/// every expandable section (property groups, server metadata, logs, ACLs, guides) matches.
+pub fn sub_panel(
+    ui: &mut Ui,
+    p: GttPalette,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    Frame::NONE
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::CollapsingHeader::new(RichText::new(title).strong().size(14.5).color(p.text))
+                .id_salt(id_salt)
+                .default_open(default_open)
+                .show(ui, |ui| {
+                    ui.add_space(10.0);
+                    add_contents(ui);
+                });
+        });
+}
+
+/// Render a compact, intentional inline empty-state strip for empty lists/tables inside cards.
+pub fn inline_empty_state(ui: &mut Ui, p: GttPalette, icon: Icon, message: &str) {
+    Frame::NONE
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                draw_icon(ui, icon, 15.0, p.text_muted);
+                ui.label(RichText::new(message).color(p.text_muted));
+            });
+        });
 }
 
 /// Render a consistently framed list item row inside a card.
@@ -332,7 +443,7 @@ pub fn info_callout(ui: &mut Ui, p: GttPalette, tone: StatusTone, icon: Icon, me
         });
 }
 
-/// Compact pill chip button (`29 px` tall) for selectable tags, presets, versions, and error codes.
+/// Compact pill chip button (`30 px` tall) for selectable tags, presets, versions, and error codes.
 pub fn chip_button(ui: &mut Ui, p: GttPalette, label: &str, selected: bool) -> egui::Response {
     let fill = if selected { p.accent } else { p.surface };
     let fg = if selected { p.on_accent } else { p.text };
@@ -341,12 +452,17 @@ pub fn chip_button(ui: &mut Ui, p: GttPalette, label: &str, selected: bool) -> e
     } else {
         Stroke::new(1.0, p.control_border)
     };
-    let btn = egui::Button::new(RichText::new(label).size(12.5).color(fg))
+    let text = if selected {
+        RichText::new(label).size(12.5).strong().color(fg)
+    } else {
+        RichText::new(label).size(12.5).color(fg)
+    };
+    let btn = egui::Button::new(text)
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(14))
-        .min_size(Vec2::new(56.0, 29.0));
-    ui.add(btn)
+        .corner_radius(CornerRadius::same(15))
+        .min_size(Vec2::new(60.0, 30.0));
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Framed monospace code/diagnostics viewer with a top header strip and Copy button.
@@ -396,31 +512,50 @@ pub fn code_block(
 }
 
 /// Render an accessible status badge with vector shape icon + text label + semantic color
-/// (`DESIGN.md` §6).
+/// (`DESIGN.md` §6). Uses exact-size allocation so `ui.horizontal_wrapped` always wraps badges
+/// cleanly without overflowing narrow cards.
 pub fn status_badge(ui: &mut Ui, p: GttPalette, tone: StatusTone, label: &str) {
     let fg = tone.color(p);
     let bg = tint(p.raised, fg, 0.11);
-    Frame::NONE
-        .fill(bg)
-        .stroke(Stroke::new(1.0, tint(p.border, fg, 0.55)))
-        .corner_radius(CornerRadius::same(13))
-        .inner_margin(Margin::symmetric(11, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                if let Some(ic) = tone.icon() {
-                    draw_icon(ui, ic, 13.0, fg);
-                } else {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    ui.painter()
-                        .circle_stroke(r.center(), 3.6, Stroke::new(1.5, fg));
-                }
-                ui.label(RichText::new(label).color(fg).strong().size(12.5));
-            });
-        });
+    let border = tint(p.border, fg, 0.55);
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let icon_sz = if tone.icon().is_some() { 13.0 } else { 10.0 };
+    let gap = 7.0;
+    let pad_x = 11.0;
+    let h = (galley.size().y + 10.0).max(26.0);
+    let w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(13), bg);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(13),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let icon_center = Pos2::new(rect.min.x + pad_x + icon_sz * 0.5, rect.center().y);
+        if let Some(ic) = tone.icon() {
+            paint_icon(
+                painter,
+                Rect::from_center_size(icon_center, Vec2::splat(icon_sz)),
+                ic,
+                fg,
+            );
+        } else {
+            painter.circle_stroke(icon_center, 3.6, Stroke::new(1.5, fg));
+        }
+        let text_pos = Pos2::new(
+            rect.min.x + pad_x + icon_sz + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, fg);
+    }
 }
 
-/// Render a multi-tone game emblem + readable game profile pill.
+/// Render a multi-tone game emblem + readable game profile pill using exact-size allocation so
+/// wrapped rows never overflow narrow cards.
 pub fn game_badge(ui: &mut Ui, p: GttPalette, profile_id: &str) {
     let label = match profile_id {
         "minecraft-java" => "Minecraft Java",
@@ -431,21 +566,34 @@ pub fn game_badge(ui: &mut Ui, p: GttPalette, profile_id: &str) {
         "l4d1" => "Left 4 Dead",
         other => other,
     };
-    Frame::NONE
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
-                if ui.is_rect_visible(r) {
-                    paint_game_emblem(ui.painter(), r, profile_id, p);
-                }
-                ui.label(RichText::new(label).small().strong().color(p.text));
-            });
-        });
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, p.text);
+    let emblem_sz = 17.0;
+    let gap = 8.0;
+    let pad_x = 10.0;
+    let h = (galley.size().y.max(emblem_sz) + 10.0).max(27.0);
+    let w = pad_x * 2.0 + emblem_sz + gap + galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(7), p.surface);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        let emblem_rect = Rect::from_center_size(
+            Pos2::new(rect.min.x + pad_x + emblem_sz * 0.5, rect.center().y),
+            Vec2::splat(emblem_sz),
+        );
+        paint_game_emblem(painter, emblem_rect, profile_id, p);
+        let text_pos = Pos2::new(
+            rect.min.x + pad_x + emblem_sz + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, p.text);
+    }
 }
 
 /// Render a pill-style segmented tab strip with crisp vector icons. Returns `Some(new_val)` on change.
@@ -463,7 +611,7 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                 for &(val, icon, label) in tabs {
                     let selected = *current == val;
                     let resp = paint_icon_button(
@@ -471,15 +619,21 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
                         icon,
                         label,
                         true,
+                        selected,
                         if selected {
                             p.accent
                         } else {
                             Color32::TRANSPARENT
                         },
                         if selected {
-                            tint(p.accent, p.on_accent, 0.08)
+                            tint(p.accent, p.on_accent, 0.10)
                         } else {
                             tint(p.surface, p.accent, 0.10)
+                        },
+                        if selected {
+                            tint(p.accent, p.bg, 0.14)
+                        } else {
+                            tint(p.surface, p.accent, 0.18)
                         },
                         if selected { p.on_accent } else { p.text },
                         if selected {
@@ -499,21 +653,33 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
     changed
 }
 
-/// Shared custom-painted crisp button supporting a leading vector icon.
+/// Shared custom-painted crisp button supporting a leading vector icon, strong CTA emphasis,
+/// focus ring, and tactile hover/pressed visual states.
 #[allow(clippy::too_many_arguments)]
 fn paint_icon_button(
     ui: &mut Ui,
     icon: Icon,
     label: &str,
     enabled: bool,
+    strong_label: bool,
     fill: Color32,
     hover_fill: Color32,
+    pressed_fill: Color32,
     fg: Color32,
     stroke: Stroke,
     min_height: f32,
 ) -> egui::Response {
-    let font = FontId::proportional(13.5);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let text = if strong_label {
+        RichText::new(label).size(13.5).strong().color(fg)
+    } else {
+        RichText::new(label).size(13.5).color(fg)
+    };
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
     let icon_sz = 14.5;
     let gap = if label.is_empty() { 0.0 } else { 9.0 };
     let pad_x = 15.0;
@@ -531,9 +697,12 @@ fn paint_icon_button(
     }
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
+        let pressed = enabled && resp.is_pointer_button_down_on();
         let active_fg = if enabled { fg } else { fg.gamma_multiply(0.45) };
         let active_fill = if !enabled {
             fill.gamma_multiply(0.55)
+        } else if pressed {
+            pressed_fill
         } else if hovered {
             hover_fill
         } else {
@@ -543,16 +712,18 @@ fn paint_icon_button(
             Stroke::new(stroke.width, stroke.color.gamma_multiply(0.45))
         } else if resp.has_focus() {
             Stroke::new(2.0, fg)
+        } else if pressed && stroke.width > 0.0 {
+            Stroke::new(1.5, stroke.color)
         } else {
             stroke
         };
 
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(6), active_fill);
+        painter.rect_filled(rect, CornerRadius::same(7), active_fill);
         if active_stroke.width > 0.0 {
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(7),
                 active_stroke,
                 egui::StrokeKind::Inside,
             );
@@ -590,8 +761,10 @@ pub fn icon_primary_button(
         icon,
         label,
         enabled,
+        true,
         p.accent,
         tint(p.accent, p.on_accent, 0.12),
+        tint(p.accent, p.bg, 0.16),
         p.on_accent,
         Stroke::new(1.0, p.accent),
         36.0,
@@ -611,8 +784,10 @@ pub fn icon_secondary_button(
         icon,
         label,
         enabled,
+        false,
         p.raised,
         tint(p.raised, p.accent, 0.10),
+        tint(p.raised, p.accent, 0.18),
         p.text,
         Stroke::new(1.0, p.control_border),
         36.0,
@@ -632,8 +807,10 @@ pub fn icon_danger_button(
         icon,
         label,
         enabled,
+        false,
         p.raised,
         tint(p.raised, p.error, 0.12),
+        tint(p.raised, p.error, 0.22),
         p.error,
         Stroke::new(1.0, p.error),
         36.0,
@@ -647,7 +824,12 @@ pub fn primary_button(ui: &mut Ui, p: GttPalette, label: &str, enabled: bool) ->
         .stroke(Stroke::new(1.0, p.accent))
         .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(92.0, 36.0));
-    ui.add_enabled(enabled, btn)
+    let resp = ui.add_enabled(enabled, btn);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 /// Secondary outlined button (`DESIGN.md` §7).
@@ -657,7 +839,12 @@ pub fn secondary_button(ui: &mut Ui, p: GttPalette, label: &str, enabled: bool) 
         .stroke(Stroke::new(1.0, p.control_border))
         .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(78.0, 36.0));
-    ui.add_enabled(enabled, btn)
+    let resp = ui.add_enabled(enabled, btn);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 /// Destructive button (`DESIGN.md` §7).
@@ -667,22 +854,27 @@ pub fn danger_button(ui: &mut Ui, p: GttPalette, label: &str, enabled: bool) -> 
         .stroke(Stroke::new(1.0, p.error))
         .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(86.0, 36.0));
-    ui.add_enabled(enabled, btn)
+    let resp = ui.add_enabled(enabled, btn);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 /// Monospace copyable address/secret field (`DESIGN.md` §7) with Copy icon button.
 pub fn copy_field(ui: &mut Ui, p: GttPalette, label: &str, value: &str) -> bool {
     let mut copied = false;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+        ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
         if !label.is_empty() {
             ui.label(RichText::new(label).color(p.text_muted));
         }
         Frame::NONE
             .fill(p.bg)
             .stroke(Stroke::new(1.0, p.control_border))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(12, 8))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {
                 ui.label(RichText::new(value).monospace().color(p.text));
             });
@@ -782,6 +974,7 @@ pub fn terminal_panel(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_status_metric_card(
     ui: &mut Ui,
     p: GttPalette,
@@ -790,8 +983,12 @@ fn render_status_metric_card(
     title: &str,
     badge_text: &str,
     footer: Option<&str>,
+    min_height: f32,
 ) {
     accent_section_card(ui, p, tone.color(p), |ui| {
+        if min_height > 0.0 {
+            ui.set_min_height(min_height);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
             draw_icon(ui, icon, 15.0, p.text_muted);
@@ -862,6 +1059,7 @@ pub fn three_layer_status_panel(
                     "1. Tunnel Connection",
                     tunnel_label,
                     Some(&mode_footer),
+                    92.0,
                 );
             }
             if let Some(c1) = cols.get_mut(1) {
@@ -873,6 +1071,7 @@ pub fn three_layer_status_panel(
                     "2. Local Game Server",
                     local_label,
                     Some("Independent local reachability probe"),
+                    92.0,
                 );
             }
             if let Some(c2) = cols.get_mut(2) {
@@ -884,6 +1083,7 @@ pub fn three_layer_status_panel(
                     "3. Guest Traffic Observed",
                     &players_text,
                     Some(&flows_footer),
+                    92.0,
                 );
             }
         });
@@ -896,6 +1096,7 @@ pub fn three_layer_status_panel(
             "1. Tunnel Connection",
             tunnel_label,
             Some(&mode_footer),
+            0.0,
         );
         ui.add_space(12.0);
         render_status_metric_card(
@@ -906,6 +1107,7 @@ pub fn three_layer_status_panel(
             "2. Local Game Server",
             local_label,
             Some("Independent local reachability probe"),
+            0.0,
         );
         ui.add_space(12.0);
         render_status_metric_card(
@@ -916,6 +1118,7 @@ pub fn three_layer_status_panel(
             "3. Guest Traffic Observed",
             &players_text,
             Some(&flows_footer),
+            0.0,
         );
     }
 }
@@ -959,6 +1162,7 @@ pub fn managed_server_indicator_card(
                     "4. Managed Server Process (Separate from Local Probe)",
                     state_str,
                     managed_footer.as_deref(),
+                    88.0,
                 );
             }
             if let Some(c1) = cols.get_mut(1) {
@@ -970,6 +1174,7 @@ pub fn managed_server_indicator_card(
                     "5. Confirmed In-Game Presence (Opt-in · Never Merged)",
                     &conf_txt,
                     None,
+                    88.0,
                 );
             }
         });
@@ -982,6 +1187,7 @@ pub fn managed_server_indicator_card(
             "4. Managed Server Process (Separate from Local Probe)",
             state_str,
             managed_footer.as_deref(),
+            0.0,
         );
         ui.add_space(12.0);
         render_status_metric_card(
@@ -992,6 +1198,7 @@ pub fn managed_server_indicator_card(
             "5. Confirmed In-Game Presence (Opt-in · Never Merged)",
             &conf_txt,
             None,
+            0.0,
         );
     }
 }
@@ -1007,20 +1214,23 @@ pub fn error_banner(ui: &mut Ui, p: GttPalette, message: &str) -> bool {
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let avail_w = ui.available_width();
-            let text_w = (avail_w - 118.0).max(160.0);
+            let text_w = (avail_w - 134.0).max(160.0);
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(text_w, 0.0),
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        draw_icon(ui, Icon::Error, 16.0, p.error);
-                        ui.label(RichText::new("Error:").color(p.error).strong());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            draw_icon(ui, Icon::Error, 16.0, p.error);
+                            ui.label(RichText::new("Error").color(p.error).strong());
+                        });
+                        ui.add_space(3.0);
                         ui.label(RichText::new(message).color(p.text));
                     },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(ui, p, "Dismiss", true).clicked() {
+                    if icon_secondary_button(ui, p, Icon::Error, "Dismiss", true).clicked() {
                         dismissed = true;
                     }
                 });
@@ -1127,7 +1337,8 @@ pub fn render_confirm_dialog(
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(520.0, 230.0))
+        .min_width(460.0)
+        .max_width(500.0)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 6.0);
@@ -1153,11 +1364,13 @@ pub fn render_confirm_dialog(
                     .color(p.error),
                 );
             }
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
                 // Safest action first (`DESIGN.md` §7).
-                if secondary_button(ui, p, "Cancel", true).clicked() {
+                if icon_secondary_button(ui, p, Icon::Error, "Cancel", true).clicked() {
                     outcome = DialogOutcome::Cancelled;
                 }
                 let confirm_resp = if is_destructive {
@@ -1194,6 +1407,7 @@ pub fn render_toasts(ctx: &egui::Context, p: GttPalette, toasts: &[ToastNotice])
                     .fill(p.raised)
                     .stroke(Stroke::new(1.5, tone_color))
                     .corner_radius(CornerRadius::same(8))
+                    .shadow(card_shadow(p))
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {

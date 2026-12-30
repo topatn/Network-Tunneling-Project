@@ -302,9 +302,11 @@ fn t076_engine_bridge_managed_server_routes_lifecycle() -> TestResult {
         "expected not_installed or persistent configuring state, got: {initial_state:?}"
     );
 
-    // 2. Provision with official server.jar if present on host
-    let jar_path = r"C:\Users\chris\Downloads\server.jar";
-    if std::path::Path::new(jar_path).exists() {
+    // 2. Provision with official server.jar if explicitly supplied via GTT_TEST_MINECRAFT_JAR
+    if let Some(jar_path) = std::env::var("GTT_TEST_MINECRAFT_JAR")
+        .ok()
+        .filter(|p| !p.trim().is_empty() && std::path::Path::new(p).exists())
+    {
         let prov_payload = serde_json::json!({
             "profile_id": "minecraft-java",
             "jar_path": jar_path,

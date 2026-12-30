@@ -17,11 +17,12 @@ use crate::ui::commands::{
     tmodloader_resync_mods_cmd, tmodloader_toggle_mod_cmd,
 };
 use crate::ui::components::{
-    accent_section_card, card_header, chip_button, copy_field, empty_state_card, form_grid,
-    game_badge, icon_danger_button, icon_primary_button, icon_secondary_button, info_callout,
-    list_row, list_row_split, managed_server_tone, section_card, section_heading, segmented_tabs,
-    status_badge, sub_heading, terminal_panel, StatusTone, CARD_GAP, INPUT_PORT_W, INPUT_SHORT_W,
-    INPUT_STD_W, INPUT_WIDE_W,
+    accent_section_card, action_bar, card_divider_heading, card_header, chip_button, chip_row,
+    copy_field, empty_state_card, form_grid, game_badge, grid_input_width, icon_danger_button,
+    icon_primary_button, icon_secondary_button, info_callout, inline_empty_state, inline_form_row,
+    list_row, list_row_split, managed_server_tone, row_input_width, section_card, section_heading,
+    segmented_tabs, status_badge, sub_heading, sub_panel, terminal_panel, StatusTone, BUTTON_GAP_X,
+    BUTTON_GAP_Y, CARD_GAP, INPUT_PORT_W, INPUT_SHORT_W, INPUT_STD_W, INPUT_WIDE_W,
 };
 use crate::ui::icons::Icon;
 use crate::ui::state::{ConfirmDialogState, DesktopUiState, ServerDetailTab};
@@ -67,6 +68,7 @@ pub fn render_my_servers(
 
     // Header actions
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
         if icon_primary_button(
             ui,
             p,
@@ -92,11 +94,11 @@ pub fn render_my_servers(
         }
     });
 
-    ui.add_space(12.0);
+    ui.add_space(CARD_GAP);
 
     if state.show_create_server_form {
         render_create_server_card(ui, p, state, worker);
-        ui.add_space(12.0);
+        ui.add_space(CARD_GAP);
     }
 
     let filter = state.global_filter.trim().to_ascii_lowercase();
@@ -163,13 +165,14 @@ pub fn render_my_servers(
                         runtime_state
                     },
                 );
-                let mut meta = format!("v{version} · {backup_count} backups");
-                if profile == "tmodloader" {
-                    meta.push_str(&format!(" · {enabled_mods}/{installed_mods} mods enabled"));
-                }
-                ui.label(RichText::new(meta).small().color(p.text_muted));
             });
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+            let mut meta = format!("v{version} · {backup_count} backups");
+            if profile == "tmodloader" {
+                meta.push_str(&format!(" · {enabled_mods}/{installed_mods} mods enabled"));
+            }
+            ui.label(RichText::new(meta).small().color(p.text_muted));
+            ui.add_space(4.0);
             ui.label(
                 RichText::new(format!(
                     "Slug: {slug} · Loopback: 127.0.0.1:{local_port} · Tailscale :{ts_port} · Radmin :{radmin_port}"
@@ -178,9 +181,7 @@ pub fn render_my_servers(
                 .small()
                 .color(p.text_muted),
             );
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+            action_bar(ui, |ui| {
                 if icon_primary_button(ui, p, Icon::Sliders, "Manage", true).clicked() {
                     state.select_server(srv.clone());
                     load_server_detail(worker, slug);
@@ -234,19 +235,21 @@ fn render_create_server_card(
         );
 
         let prev_game = state.create_server.game_profile_id.clone();
+        let std_w = grid_input_width(ui, INPUT_STD_W);
+        let wide_w = grid_input_width(ui, INPUT_WIDE_W);
 
         form_grid("create_server_grid").show(ui, |ui| {
             ui.label(RichText::new("Server Name:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.create_server.display_name)
                     .hint_text("e.g. Weekend SMP or Calamity Co-op")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(std_w),
             );
             ui.end_row();
 
             ui.label(RichText::new("Game:").color(p.text));
             egui::ComboBox::from_id_salt("create_server_game")
-                .width(INPUT_STD_W)
+                .width(std_w)
                 .selected_text(match state.create_server.game_profile_id.as_str() {
                     "terraria" => "Vanilla Terraria",
                     "tmodloader" => "tModLoader (Modded Terraria)",
@@ -288,7 +291,7 @@ fn render_create_server_card(
             ui.end_row();
 
             ui.label(RichText::new("Tailscale / Radmin Ports (opt):").color(p.text));
-            ui.horizontal(|ui| {
+            inline_form_row(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.create_server.tailscale_port)
                         .hint_text("Tailscale (auto)")
@@ -416,80 +419,81 @@ fn render_create_server_card(
                     ui.add(
                         egui::TextEdit::singleline(&mut state.create_server.tmodloader_dir)
                             .hint_text("Optional Steam tModLoader path")
-                            .desired_width(INPUT_WIDE_W),
+                            .desired_width(wide_w),
                     );
                     ui.end_row();
                 }
             }
         });
 
-        ui.add_space(12.0);
-        if icon_primary_button(
-            ui,
-            p,
-            Icon::Plus,
-            "Create Server",
-            !state.create_server.display_name.trim().is_empty(),
-        )
-        .clicked()
-        {
-            let mut body = serde_json::json!({
-                "display_name": state.create_server.display_name.trim(),
-                "game_profile_id": state.create_server.game_profile_id,
-                "preset": state.create_server.preset,
-            });
-            if let Some(obj) = body.as_object_mut() {
-                if let Ok(port) = state.create_server.local_port.trim().parse::<u16>() {
-                    obj.insert("local_port".to_owned(), serde_json::json!(port));
-                }
-                if let Ok(port) = state.create_server.tailscale_port.trim().parse::<u16>() {
-                    obj.insert("tailscale_port".to_owned(), serde_json::json!(port));
-                }
-                if let Ok(port) = state.create_server.radmin_port.trim().parse::<u16>() {
-                    obj.insert("radmin_port".to_owned(), serde_json::json!(port));
-                }
-                if let Ok(mp) = state.create_server.max_players.trim().parse::<u16>() {
-                    obj.insert("max_players".to_owned(), serde_json::json!(mp));
-                }
-                if state.create_server.game_profile_id == "minecraft-java" {
-                    if let Ok(mem) = state.create_server.memory_mb.trim().parse::<u32>() {
-                        obj.insert("memory_mb".to_owned(), serde_json::json!(mem));
+        action_bar(ui, |ui| {
+            if icon_primary_button(
+                ui,
+                p,
+                Icon::Plus,
+                "Create Server",
+                !state.create_server.display_name.trim().is_empty(),
+            )
+            .clicked()
+            {
+                let mut body = serde_json::json!({
+                    "display_name": state.create_server.display_name.trim(),
+                    "game_profile_id": state.create_server.game_profile_id,
+                    "preset": state.create_server.preset,
+                });
+                if let Some(obj) = body.as_object_mut() {
+                    if let Ok(port) = state.create_server.local_port.trim().parse::<u16>() {
+                        obj.insert("local_port".to_owned(), serde_json::json!(port));
                     }
-                } else {
-                    if !state.create_server.world_name.trim().is_empty() {
+                    if let Ok(port) = state.create_server.tailscale_port.trim().parse::<u16>() {
+                        obj.insert("tailscale_port".to_owned(), serde_json::json!(port));
+                    }
+                    if let Ok(port) = state.create_server.radmin_port.trim().parse::<u16>() {
+                        obj.insert("radmin_port".to_owned(), serde_json::json!(port));
+                    }
+                    if let Ok(mp) = state.create_server.max_players.trim().parse::<u16>() {
+                        obj.insert("max_players".to_owned(), serde_json::json!(mp));
+                    }
+                    if state.create_server.game_profile_id == "minecraft-java" {
+                        if let Ok(mem) = state.create_server.memory_mb.trim().parse::<u32>() {
+                            obj.insert("memory_mb".to_owned(), serde_json::json!(mem));
+                        }
+                    } else {
+                        if !state.create_server.world_name.trim().is_empty() {
+                            obj.insert(
+                                "world_name".to_owned(),
+                                serde_json::json!(state.create_server.world_name.trim()),
+                            );
+                        }
                         obj.insert(
-                            "world_name".to_owned(),
-                            serde_json::json!(state.create_server.world_name.trim()),
+                            "world_size".to_owned(),
+                            serde_json::json!(state.create_server.world_size),
                         );
-                    }
-                    obj.insert(
-                        "world_size".to_owned(),
-                        serde_json::json!(state.create_server.world_size),
-                    );
-                    if !state.create_server.seed.trim().is_empty() {
-                        obj.insert(
-                            "seed".to_owned(),
-                            serde_json::json!(state.create_server.seed.trim()),
-                        );
-                    }
-                    if state.create_server.game_profile_id == "tmodloader"
-                        && !state.create_server.tmodloader_dir.trim().is_empty()
-                    {
-                        obj.insert(
-                            "tmodloader_install_dir".to_owned(),
-                            serde_json::json!(state.create_server.tmodloader_dir.trim()),
-                        );
+                        if !state.create_server.seed.trim().is_empty() {
+                            obj.insert(
+                                "seed".to_owned(),
+                                serde_json::json!(state.create_server.seed.trim()),
+                            );
+                        }
+                        if state.create_server.game_profile_id == "tmodloader"
+                            && !state.create_server.tmodloader_dir.trim().is_empty()
+                        {
+                            obj.insert(
+                                "tmodloader_install_dir".to_owned(),
+                                serde_json::json!(state.create_server.tmodloader_dir.trim()),
+                            );
+                        }
                     }
                 }
+                state.busy_label = Some("Creating local server...".to_owned());
+                worker.send(WorkerCommand::InvokeJson {
+                    tag: "server_create".to_owned(),
+                    method: "POST",
+                    path: "/api/engine/servers".to_owned(),
+                    body: Some(body),
+                });
             }
-            state.busy_label = Some("Creating local server...".to_owned());
-            worker.send(WorkerCommand::InvokeJson {
-                tag: "server_create".to_owned(),
-                method: "POST",
-                path: "/api/engine/servers".to_owned(),
-                body: Some(body),
-            });
-        }
+        });
     });
 }
 
@@ -575,37 +579,81 @@ fn render_per_server_manager(
     let is_running = runtime_state.eq_ignore_ascii_case("Running")
         || runtime_state.eq_ignore_ascii_case("Starting");
 
-    // Breadcrumb header
+    // Breadcrumb header bar (split right-aligned Refresh on wide viewports, wraps cleanly on narrow)
     let mut go_back = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
-        if icon_secondary_button(ui, p, Icon::ArrowLeft, "All Servers", true).clicked() {
-            state.selected_server_slug = None;
-            state.selected_server_detail = None;
-            go_back = true;
-            return;
-        }
-        game_badge(ui, p, profile);
-        ui.label(
-            RichText::new(display_name)
-                .strong()
-                .size(18.5)
-                .color(p.text),
-        );
-        status_badge(
-            ui,
-            p,
-            managed_server_tone(runtime_state),
-            if runtime_state.is_empty() {
-                "Stopped"
-            } else {
-                runtime_state
-            },
-        );
-        if icon_secondary_button(ui, p, Icon::Refresh, "Refresh", true).clicked() {
-            load_server_detail(worker, slug);
-        }
-    });
+    let avail_w = ui.available_width();
+    let name_w = ui
+        .painter()
+        .layout_no_wrap(
+            display_name.to_owned(),
+            egui::FontId::proportional(18.5),
+            p.text,
+        )
+        .size()
+        .x;
+    if avail_w >= name_w + 540.0 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            if icon_secondary_button(ui, p, Icon::ArrowLeft, "All Servers", true).clicked() {
+                state.selected_server_slug = None;
+                state.selected_server_detail = None;
+                go_back = true;
+                return;
+            }
+            game_badge(ui, p, profile);
+            ui.label(
+                RichText::new(display_name)
+                    .strong()
+                    .size(18.5)
+                    .color(p.text),
+            );
+            status_badge(
+                ui,
+                p,
+                managed_server_tone(runtime_state),
+                if runtime_state.is_empty() {
+                    "Stopped"
+                } else {
+                    runtime_state
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_secondary_button(ui, p, Icon::Refresh, "Refresh", true).clicked() {
+                    load_server_detail(worker, slug);
+                }
+            });
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
+            if icon_secondary_button(ui, p, Icon::ArrowLeft, "All Servers", true).clicked() {
+                state.selected_server_slug = None;
+                state.selected_server_detail = None;
+                go_back = true;
+                return;
+            }
+            game_badge(ui, p, profile);
+            ui.label(
+                RichText::new(display_name)
+                    .strong()
+                    .size(18.5)
+                    .color(p.text),
+            );
+            status_badge(
+                ui,
+                p,
+                managed_server_tone(runtime_state),
+                if runtime_state.is_empty() {
+                    "Stopped"
+                } else {
+                    runtime_state
+                },
+            );
+            if icon_secondary_button(ui, p, Icon::Refresh, "Refresh", true).clicked() {
+                load_server_detail(worker, slug);
+            }
+        });
+    }
     if go_back {
         return;
     }
@@ -660,7 +708,7 @@ fn render_per_server_manager(
         }
     }
 
-    ui.add_space(12.0);
+    ui.add_space(CARD_GAP);
 
     match state.server_detail_tab {
         ServerDetailTab::Overview => {
@@ -708,8 +756,8 @@ fn render_overview_tab(
             "Server Controls & Overlay Sharing",
             None,
         );
-        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(BUTTON_GAP_X, BUTTON_GAP_Y);
             if is_running {
                 if icon_danger_button(ui, p, Icon::Stop, "Stop Server", true).clicked() {
                     state.busy_label = Some(format!("Stopping {slug}..."));
@@ -747,7 +795,7 @@ fn render_overview_tab(
                     body: Some(serde_json::json!({ "transport": "radmin", "action": "start" })),
                 });
             }
-            if icon_secondary_button(ui, p, Icon::Stop, "Stop Overlay Forwarding", true).clicked() {
+            if icon_danger_button(ui, p, Icon::Stop, "Stop Overlay Forwarding", true).clicked() {
                 worker.send(WorkerCommand::InvokeJson {
                     tag: format!("server_expose_stop:{slug}"),
                     method: "POST",
@@ -854,8 +902,7 @@ fn render_overview_tab(
                             .color(p.text_muted),
                     );
                 });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
+                action_bar(ui, |ui| {
                     if icon_primary_button(
                         ui,
                         p,
@@ -949,37 +996,38 @@ fn render_overview_tab(
                     ui.end_row();
                 }
             });
-            ui.add_space(10.0);
-            if icon_primary_button(ui, p, Icon::Save, "Save Server Metadata", true).clicked() {
-                let mut map = serde_json::Map::new();
-                let name_trim = state.server_manage.meta_display_name.trim();
-                if !name_trim.is_empty() {
-                    map.insert("display_name".to_owned(), serde_json::json!(name_trim));
-                }
-                if !is_running {
-                    if let Ok(lp) = state.server_manage.meta_local_port.trim().parse::<u16>() {
-                        map.insert("local_port".to_owned(), serde_json::json!(lp));
+            action_bar(ui, |ui| {
+                if icon_primary_button(ui, p, Icon::Save, "Save Server Metadata", true).clicked() {
+                    let mut map = serde_json::Map::new();
+                    let name_trim = state.server_manage.meta_display_name.trim();
+                    if !name_trim.is_empty() {
+                        map.insert("display_name".to_owned(), serde_json::json!(name_trim));
                     }
-                }
-                if let Ok(tp) = state
-                    .server_manage
-                    .meta_tailscale_port
-                    .trim()
-                    .parse::<u16>()
-                {
-                    map.insert("tailscale_port".to_owned(), serde_json::json!(tp));
-                }
-                if let Ok(rp) = state.server_manage.meta_radmin_port.trim().parse::<u16>() {
-                    map.insert("radmin_port".to_owned(), serde_json::json!(rp));
-                }
-                if !is_terraria {
-                    if let Ok(mem) = state.server_manage.meta_memory_mb.trim().parse::<u32>() {
-                        map.insert("memory_mb".to_owned(), serde_json::json!(mem));
+                    if !is_running {
+                        if let Ok(lp) = state.server_manage.meta_local_port.trim().parse::<u16>() {
+                            map.insert("local_port".to_owned(), serde_json::json!(lp));
+                        }
                     }
+                    if let Ok(tp) = state
+                        .server_manage
+                        .meta_tailscale_port
+                        .trim()
+                        .parse::<u16>()
+                    {
+                        map.insert("tailscale_port".to_owned(), serde_json::json!(tp));
+                    }
+                    if let Ok(rp) = state.server_manage.meta_radmin_port.trim().parse::<u16>() {
+                        map.insert("radmin_port".to_owned(), serde_json::json!(rp));
+                    }
+                    if !is_terraria {
+                        if let Ok(mem) = state.server_manage.meta_memory_mb.trim().parse::<u32>() {
+                            map.insert("memory_mb".to_owned(), serde_json::json!(mem));
+                        }
+                    }
+                    state.busy_label = Some("Updating server metadata...".to_owned());
+                    worker.send(server_update_meta_cmd(slug, serde_json::Value::Object(map)));
                 }
-                state.busy_label = Some("Updating server metadata...".to_owned());
-                worker.send(server_update_meta_cmd(slug, serde_json::Value::Object(map)));
-            }
+            });
         });
     });
 }
@@ -1028,7 +1076,7 @@ fn render_setup_tab(
                 worker.send(server_set_eula_cmd(slug, state.managed_draft.eula_accepted));
             }
             ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
+            inline_form_row(ui, |ui| {
                 ui.label(RichText::new("Minecraft Version:").color(p.text));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.managed_draft.selected_mojang_version)
@@ -1073,7 +1121,7 @@ fn render_setup_tab(
             if !state.managed_draft.mojang_versions.is_empty() {
                 ui.add_space(10.0);
                 sub_heading(ui, p, "Recent Official Mojang Releases");
-                ui.horizontal_wrapped(|ui| {
+                chip_row(ui, |ui| {
                     for v in state.managed_draft.mojang_versions.iter().take(16) {
                         let id = json_str(v, "id");
                         let url = json_str(v, "url");
@@ -1179,48 +1227,49 @@ fn render_setup_tab(
             }
 
             // GitHub Release ZIP Download
-            egui::CollapsingHeader::new(
-                RichText::new("Option 2: Verified Official GitHub Release ZIP")
-                    .strong()
-                    .color(p.text),
-            )
-            .id_salt(format!("tmod_zip_{slug}"))
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                form_grid(format!("tmod_zip_grid_{slug}")).show(ui, |ui| {
-                    ui.label(RichText::new("Release Tag:").color(p.text));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.server_manage.tmod_release_tag)
-                            .hint_text("e.g. 2025.06.3.0")
-                            .desired_width(INPUT_SHORT_W),
-                    );
-                    ui.end_row();
-                    ui.label(RichText::new("Expected SHA-256:").color(p.text));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.server_manage.tmod_zip_sha256)
-                            .hint_text("64-char hex SHA-256 of tModLoader.zip")
-                            .desired_width(INPUT_WIDE_W),
-                    );
-                    ui.end_row();
-                });
-                ui.add_space(8.0);
-                if icon_primary_button(
-                    ui,
-                    p,
-                    Icon::Download,
-                    "Download & Verify GitHub ZIP",
-                    !state.server_manage.tmod_release_tag.trim().is_empty()
-                        && state.server_manage.tmod_zip_sha256.trim().len() == 64,
-                )
-                .clicked()
-                {
-                    let tag = state.server_manage.tmod_release_tag.trim().to_owned();
-                    let sha = state.server_manage.tmod_zip_sha256.trim().to_owned();
-                    state.busy_label = Some(format!("Downloading tModLoader v{tag}..."));
-                    worker.send(tmodloader_install_zip_cmd(slug, &tag, &sha));
-                }
-            });
+            sub_panel(
+                ui,
+                p,
+                format!("tmod_zip_{slug}"),
+                "Option 2: Verified Official GitHub Release ZIP",
+                false,
+                |ui| {
+                    let zip_wide_w = grid_input_width(ui, INPUT_WIDE_W);
+                    form_grid(format!("tmod_zip_grid_{slug}")).show(ui, |ui| {
+                        ui.label(RichText::new("Release Tag:").color(p.text));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.server_manage.tmod_release_tag)
+                                .hint_text("e.g. 2025.06.3.0")
+                                .desired_width(INPUT_SHORT_W),
+                        );
+                        ui.end_row();
+                        ui.label(RichText::new("Expected SHA-256:").color(p.text));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.server_manage.tmod_zip_sha256)
+                                .hint_text("64-char hex SHA-256 of tModLoader.zip")
+                                .desired_width(zip_wide_w),
+                        );
+                        ui.end_row();
+                    });
+                    action_bar(ui, |ui| {
+                        if icon_primary_button(
+                            ui,
+                            p,
+                            Icon::Download,
+                            "Download & Verify GitHub ZIP",
+                            !state.server_manage.tmod_release_tag.trim().is_empty()
+                                && state.server_manage.tmod_zip_sha256.trim().len() == 64,
+                        )
+                        .clicked()
+                        {
+                            let tag = state.server_manage.tmod_release_tag.trim().to_owned();
+                            let sha = state.server_manage.tmod_zip_sha256.trim().to_owned();
+                            state.busy_label = Some(format!("Downloading tModLoader v{tag}..."));
+                            worker.send(tmodloader_install_zip_cmd(slug, &tag, &sha));
+                        }
+                    });
+                },
+            );
         } else {
             // Vanilla Terraria: auto-detected local Steam installs
             let installs = state
@@ -1268,7 +1317,7 @@ fn render_setup_tab(
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            ui.horizontal_wrapped(|ui| {
+            chip_row(ui, |ui| {
                 if !releases.is_empty() {
                     for rel in &releases {
                         let label = json_str(rel, "version_label");
@@ -1293,20 +1342,25 @@ fn render_setup_tab(
                     }
                 }
             });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
+            ui.add_space(12.0);
+            let zip_std_w = grid_input_width(ui, INPUT_STD_W);
+            form_grid(format!("terraria_zip_grid_{slug}")).show(ui, |ui| {
                 ui.label(RichText::new("Version Digits:").color(p.text));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.server_manage.terraria_zip_version)
                         .hint_text("e.g. 1462")
                         .desired_width(INPUT_PORT_W),
                 );
-                ui.label(RichText::new("Custom SHA-256 (unpinned only):").color(p.text_muted));
+                ui.end_row();
+                ui.label(RichText::new("Custom SHA-256 (unpinned):").color(p.text));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.server_manage.terraria_zip_sha256)
-                        .hint_text("Blank for pinned release")
-                        .desired_width(INPUT_STD_W),
+                        .hint_text("Leave blank for pinned release")
+                        .desired_width(zip_std_w),
                 );
+                ui.end_row();
+            });
+            action_bar(ui, |ui| {
                 if icon_primary_button(
                     ui,
                     p,
@@ -1330,11 +1384,9 @@ fn render_setup_tab(
         }
 
         // Manual binary / world path fallback
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(8.0);
-        sub_heading(ui, p, "Manual Local Binary or .wld World Import");
-        ui.horizontal_wrapped(|ui| {
+        card_divider_heading(ui, p, "Manual Local Binary or .wld World Import");
+        let manual_w = grid_input_width(ui, INPUT_WIDE_W);
+        form_grid(format!("manual_import_grid_{slug}")).show(ui, |ui| {
             ui.label(RichText::new("Local Path:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.import_path_input)
@@ -1343,8 +1395,11 @@ fn render_setup_tab(
                     } else {
                         "Path to TerrariaServer.exe or .wld world file"
                     })
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(manual_w),
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_secondary_button(
                 ui,
                 p,
@@ -1394,12 +1449,11 @@ fn render_setup_tab(
             "Auto-Detected Local PC Worlds (.wld — 1-Click Import & Two-Way Sync)",
         );
         if detected_worlds.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No local .wld worlds scanned yet. Click 'Scan Local Sources & Releases' above.",
-                )
-                .small()
-                .color(p.text_muted),
+            inline_empty_state(
+                ui,
+                p,
+                Icon::Folder,
+                "No local .wld worlds scanned yet. Click 'Scan Local Sources & Releases' above.",
             );
         } else {
             ScrollArea::vertical()
@@ -1500,9 +1554,11 @@ fn render_per_server_properties(
         let filter = state.global_filter.clone();
         if is_terraria {
             if state.terraria_properties.is_empty() {
-                ui.label(
-                    RichText::new("Click 'Reload Settings' to load serverconfig.txt from disk.")
-                        .color(p.text_muted),
+                inline_empty_state(
+                    ui,
+                    p,
+                    Icon::Sliders,
+                    "Click 'Reload Settings' to load serverconfig.txt from disk.",
                 );
             } else {
                 render_terraria_properties_editor(
@@ -1542,14 +1598,19 @@ fn render_per_server_properties(
                     },
                 );
             });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            let pw_w = grid_input_width(ui, INPUT_STD_W);
+            form_grid(format!("terraria_pw_grid_{slug}")).show(ui, |ui| {
+                ui.label(RichText::new("New Join Password:").color(p.text));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.terraria_password_input)
                         .password(true)
                         .hint_text("Leave blank + Save to clear password")
-                        .desired_width(220.0),
+                        .desired_width(pw_w),
                 );
+                ui.end_row();
+            });
+            action_bar(ui, |ui| {
                 if icon_secondary_button(ui, p, Icon::Lock, "Save Password", true).clicked() {
                     let pw = state.terraria_password_input.clone();
                     state.terraria_password_input.clear();
@@ -1568,8 +1629,8 @@ fn render_per_server_properties(
                 }
             });
             if let Some(pw) = state.server_manage.revealed_terraria_password.clone() {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                inline_form_row(ui, |ui| {
                     if copy_field(ui, p, "Vault Join Password:", &pw) {
                         state.push_toast("Copied Terraria join password", false);
                     }
@@ -1579,9 +1640,11 @@ fn render_per_server_properties(
                 });
             }
         } else if state.mc_properties.is_empty() {
-            ui.label(
-                RichText::new("Click 'Reload Settings' to load server.properties from disk.")
-                    .color(p.text_muted),
+            inline_empty_state(
+                ui,
+                p,
+                Icon::Sliders,
+                "Click 'Reload Settings' to load server.properties from disk.",
             );
         } else {
             render_minecraft_properties_editor(
@@ -1621,7 +1684,7 @@ fn render_per_server_console(
                 },
             );
             if state.server_banlist.is_empty() {
-                ui.label(RichText::new("No entries in banlist.txt.").color(p.text_muted));
+                inline_empty_state(ui, p, Icon::ShieldUser, "No entries in banlist.txt.");
             } else {
                 for entry in &state.server_banlist {
                     let lbl = json_str(entry, "label");
@@ -1659,7 +1722,7 @@ fn render_per_server_console(
                     }
                 },
             );
-            ui.horizontal_wrapped(|ui| {
+            inline_form_row(ui, |ui| {
                 ui.label(RichText::new("Username:").color(p.text));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.whitelist_username_input)
@@ -1689,7 +1752,7 @@ fn render_per_server_console(
             });
             ui.add_space(8.0);
             if state.whitelist_entries.is_empty() {
-                ui.label(RichText::new("No whitelisted players yet.").color(p.text_muted));
+                inline_empty_state(ui, p, Icon::ShieldUser, "No whitelisted players yet.");
             } else {
                 for entry in state.whitelist_entries.clone() {
                     let name = entry
@@ -1734,7 +1797,7 @@ fn render_per_server_console(
             }
         });
         if is_terraria {
-            ui.horizontal_wrapped(|ui| {
+            chip_row(ui, |ui| {
                 ui.label(RichText::new("Quick Commands:").small().color(p.text_muted));
                 for cmd in ["playing", "save", "dawn", "noon", "dusk", "midnight"] {
                     if chip_button(ui, p, cmd, false).clicked() {
@@ -1757,8 +1820,9 @@ fn render_per_server_console(
             "No log lines captured yet. Start the server to view output.",
             260.0,
         );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let cmd_w = row_input_width(ui, 178.0, 560.0);
+        inline_form_row(ui, |ui| {
             let hint = if is_terraria {
                 "Type a Terraria command (e.g. playing, save, say hello, kick <player>)"
             } else {
@@ -1767,7 +1831,7 @@ fn render_per_server_console(
             let input_resp = ui.add(
                 egui::TextEdit::singleline(&mut state.console_command_input)
                     .hint_text(hint)
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(cmd_w),
             );
             let submit = icon_primary_button(
                 ui,
@@ -1808,17 +1872,21 @@ fn render_backups_tab(
         .unwrap_or("Never");
     section_card(ui, p, |ui| {
         section_heading(ui, p, Icon::Backup, "Automatic Daily Backup Policy", None);
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
+        form_grid(format!("daily_backup_grid_{slug}")).show(ui, |ui| {
+            ui.label(RichText::new("Schedule:").color(p.text));
             ui.checkbox(
                 &mut state.server_manage.daily_backup_enabled,
                 "Enable automatic daily world backups",
             );
-            ui.label(RichText::new("Keep last (1-30 daily snapshots):").color(p.text));
+            ui.end_row();
+            ui.label(RichText::new("Retention (1-30 snapshots):").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.server_manage.daily_backup_retention)
-                    .desired_width(60.0),
+                    .desired_width(INPUT_PORT_W),
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_primary_button(ui, p, Icon::Save, "Save Policy", true).clicked() {
                 let ret: u16 = state
                     .server_manage
@@ -1836,7 +1904,7 @@ fn render_backups_tab(
                 ));
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         ui.label(
             RichText::new(format!(
                 "Last daily backup date: {last_daily} · Manual backups are never pruned by daily retention."
@@ -1849,13 +1917,17 @@ fn render_backups_tab(
     ui.add_space(CARD_GAP);
     section_card(ui, p, |ui| {
         section_heading(ui, p, Icon::Backup, "Manual & Saved Backups", None);
-        ui.horizontal_wrapped(|ui| {
+        let lbl_w = grid_input_width(ui, INPUT_STD_W);
+        form_grid(format!("manual_backup_grid_{slug}")).show(ui, |ui| {
             ui.label(RichText::new("Backup Label:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.managed_draft.backup_label)
                     .hint_text("Optional backup label")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(lbl_w),
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_primary_button(ui, p, Icon::Backup, "Create Backup Now", true).clicked() {
                 state.busy_label = Some("Creating world backup...".to_owned());
                 worker.send(WorkerCommand::InvokeJson {
@@ -1877,10 +1949,10 @@ fn render_backups_tab(
                 });
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         let backups = parse_backup_summaries(detail);
         if backups.is_empty() {
-            ui.label(RichText::new("No backups created yet.").color(p.text_muted));
+            inline_empty_state(ui, p, Icon::Backup, "No backups created yet.");
         } else {
             for b in backups {
                 list_row_split(
@@ -1941,7 +2013,7 @@ fn render_mods_tab(
                 }
             },
         );
-        ui.horizontal_wrapped(|ui| {
+        inline_form_row(ui, |ui| {
             ui.checkbox(
                 &mut state.server_manage.resync_reenable_disabled,
                 "Re-enable disabled mods on resync",
@@ -1966,9 +2038,11 @@ fn render_mods_tab(
         if let Some(mods_val) = &state.server_mods {
             let (installed, missing) = parse_tmodloader_mods(mods_val);
             if installed.is_empty() {
-                ui.label(
-                    RichText::new("No mods staged in this server's confined mods/ folder yet.")
-                        .color(p.text_muted),
+                inline_empty_state(
+                    ui,
+                    p,
+                    Icon::Puzzle,
+                    "No mods staged in this server's confined mods/ folder yet.",
                 );
             } else {
                 ScrollArea::vertical()
@@ -2103,13 +2177,17 @@ fn render_mods_tab(
             }
             ui.add_space(6.0);
         }
-        ui.horizontal_wrapped(|ui| {
+        let mp_wide_w = grid_input_width(ui, INPUT_WIDE_W);
+        form_grid(format!("modpack_import_grid_{slug}")).show(ui, |ui| {
             ui.label(RichText::new("Manual ModPack Dir:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.server_manage.modpack_path_input)
                     .hint_text("Documents\\My Games\\Terraria\\tModLoader\\ModPacks\\<Pack>")
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(mp_wide_w),
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_secondary_button(
                 ui,
                 p,
@@ -2136,13 +2214,17 @@ fn render_mods_tab(
             "Available Steam Workshop & Local .tmod Files",
             None,
         );
-        ui.horizontal_wrapped(|ui| {
+        let tmod_std_w = grid_input_width(ui, INPUT_STD_W);
+        form_grid(format!("tmod_import_grid_{slug}")).show(ui, |ui| {
             ui.label(RichText::new("Manual .tmod Path:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.import_path_input)
                     .hint_text("Path to a .tmod file")
-                    .desired_width(INPUT_STD_W),
+                    .desired_width(tmod_std_w),
             );
+            ui.end_row();
+        });
+        action_bar(ui, |ui| {
             if icon_primary_button(
                 ui,
                 p,
@@ -2156,8 +2238,8 @@ fn render_mods_tab(
                 worker.send(tmodloader_import_mod_cmd(slug, &path_str));
             }
         });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        inline_form_row(ui, |ui| {
             ui.label(RichText::new("Filter Workshop / Local Mods:").color(p.text_muted));
             ui.add(
                 egui::TextEdit::singleline(&mut state.server_manage.available_mods_filter)
@@ -2165,7 +2247,7 @@ fn render_mods_tab(
                     .desired_width(INPUT_STD_W),
             );
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let available = state
             .tmodloader_sources
             .as_ref()
@@ -2179,10 +2261,11 @@ fn render_mods_tab(
             .trim()
             .to_ascii_lowercase();
         if available.is_empty() {
-            ui.label(
-                RichText::new("No Steam Workshop or local .tmod files detected.")
-                    .small()
-                    .color(p.text_muted),
+            inline_empty_state(
+                ui,
+                p,
+                Icon::Puzzle,
+                "No Steam Workshop or local .tmod files detected.",
             );
         } else {
             ScrollArea::vertical()

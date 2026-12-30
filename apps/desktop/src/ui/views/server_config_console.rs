@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke, Ui, Vec2};
+use eframe::egui::{self, RichText, Ui};
 
 use crate::ui::components::{
-    card_header, chip_button, game_badge, icon_danger_button, icon_primary_button,
-    icon_secondary_button, list_row, list_row_split, section_card, section_heading, status_badge,
-    terminal_panel, StatusTone, CARD_GAP, INPUT_PORT_W, INPUT_SHORT_W, INPUT_STD_W, INPUT_WIDE_W,
+    action_bar, card_header, chip_button, chip_row, game_badge, icon_danger_button,
+    icon_primary_button, icon_secondary_button, inline_empty_state, inline_form_row, list_row,
+    list_row_split, row_input_width, section_card, section_heading, status_badge, sub_panel,
+    terminal_panel, StatusTone, CARD_GAP, INPUT_PORT_W, INPUT_SHORT_W, INPUT_STD_W,
 };
 use crate::ui::icons::Icon;
 use crate::ui::state::{validate_mapping_row, ConfirmDialogState, DesktopUiState};
@@ -365,69 +366,59 @@ fn render_categorized_sections(
             continue;
         }
 
-        Frame::NONE
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                egui::CollapsingHeader::new(
-                    RichText::new(format!("{sec_name} ({})", matching.len()))
-                        .strong()
-                        .size(14.5)
-                        .color(p.text),
-                )
-                .id_salt(format!("{id_salt}_sec_{sec_idx}"))
-                .default_open(sec_idx < 3 || !filter_lc.is_empty())
-                .show(ui, |ui| {
-                    ui.add_space(10.0);
-                    let inner_w = ui.available_width();
-                    if inner_w >= 620.0 {
-                        let label_col_w = (inner_w * 0.44).clamp(260.0, 380.0);
-                        let input_w = (inner_w - label_col_w - 28.0).clamp(220.0, 420.0);
-                        egui::Grid::new(format!("{id_salt}_grid_{sec_idx}"))
-                            .num_columns(2)
-                            .min_col_width(label_col_w)
-                            .spacing([24.0, 14.0])
-                            .show(ui, |ui| {
-                                for spec in matching {
-                                    let val = props.entry(spec.key.to_owned()).or_default();
-                                    ui.vertical(|ui| {
-                                        ui.set_min_width(label_col_w);
-                                        ui.spacing_mut().item_spacing.y = 3.0;
-                                        ui.label(RichText::new(spec.label).color(p.text));
-                                        ui.label(
-                                            RichText::new(spec.key)
-                                                .monospace()
-                                                .small()
-                                                .color(p.text_muted),
-                                        );
-                                    });
-                                    render_prop_widget(ui, id_salt, spec, val, input_w);
-                                    ui.end_row();
-                                }
-                            });
-                    } else {
-                        let input_w = (inner_w - 8.0).clamp(180.0, 420.0);
-                        for (idx, spec) in matching.iter().enumerate() {
-                            if idx > 0 {
-                                ui.add_space(10.0);
+        sub_panel(
+            ui,
+            p,
+            format!("{id_salt}_sec_{sec_idx}"),
+            &format!("{sec_name} ({})", matching.len()),
+            sec_idx < 3 || !filter_lc.is_empty(),
+            |ui| {
+                let inner_w = ui.available_width();
+                if inner_w >= 620.0 {
+                    let label_col_w = (inner_w * 0.44).clamp(260.0, 380.0);
+                    let input_w = (inner_w - label_col_w - 28.0).clamp(220.0, 420.0);
+                    egui::Grid::new(format!("{id_salt}_grid_{sec_idx}"))
+                        .num_columns(2)
+                        .min_col_width(label_col_w)
+                        .spacing([24.0, 14.0])
+                        .show(ui, |ui| {
+                            for spec in matching {
+                                let val = props.entry(spec.key.to_owned()).or_default();
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(label_col_w);
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.label(RichText::new(spec.label).color(p.text));
+                                    ui.label(
+                                        RichText::new(spec.key)
+                                            .monospace()
+                                            .small()
+                                            .color(p.text_muted),
+                                    );
+                                });
+                                render_prop_widget(ui, id_salt, spec, val, input_w);
+                                ui.end_row();
                             }
-                            let val = props.entry(spec.key.to_owned()).or_default();
-                            ui.label(RichText::new(spec.label).color(p.text));
-                            ui.label(
-                                RichText::new(spec.key)
-                                    .monospace()
-                                    .small()
-                                    .color(p.text_muted),
-                            );
-                            ui.add_space(4.0);
-                            render_prop_widget(ui, id_salt, spec, val, input_w);
+                        });
+                } else {
+                    let input_w = (inner_w - 8.0).clamp(180.0, 420.0);
+                    for (idx, spec) in matching.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(10.0);
                         }
+                        let val = props.entry(spec.key.to_owned()).or_default();
+                        ui.label(RichText::new(spec.label).color(p.text));
+                        ui.label(
+                            RichText::new(spec.key)
+                                .monospace()
+                                .small()
+                                .color(p.text_muted),
+                        );
+                        ui.add_space(4.0);
+                        render_prop_widget(ui, id_salt, spec, val, input_w);
                     }
-                });
-            });
+                }
+            },
+        );
         ui.add_space(12.0);
     }
 
@@ -439,41 +430,31 @@ fn render_categorized_sections(
         .cloned()
         .collect();
     if !extra_keys.is_empty() {
-        Frame::NONE
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                egui::CollapsingHeader::new(
-                    RichText::new(format!("Additional Properties ({})", extra_keys.len()))
-                        .strong()
-                        .size(14.5)
-                        .color(p.text),
-                )
-                .id_salt(format!("{id_salt}_sec_extra"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.add_space(10.0);
-                    let inner_w = ui.available_width();
-                    let label_col_w = (inner_w * 0.44).clamp(240.0, 380.0);
-                    let input_w = (inner_w - label_col_w - 28.0).clamp(200.0, 420.0);
-                    egui::Grid::new(format!("{id_salt}_grid_extra"))
-                        .num_columns(2)
-                        .min_col_width(label_col_w)
-                        .spacing([24.0, 12.0])
-                        .show(ui, |ui| {
-                            for k in extra_keys {
-                                if let Some(v) = props.get_mut(&k) {
-                                    ui.label(RichText::new(&k).monospace().color(p.text));
-                                    ui.add(egui::TextEdit::singleline(v).desired_width(input_w));
-                                    ui.end_row();
-                                }
+        sub_panel(
+            ui,
+            p,
+            format!("{id_salt}_sec_extra"),
+            &format!("Additional Properties ({})", extra_keys.len()),
+            false,
+            |ui| {
+                let inner_w = ui.available_width();
+                let label_col_w = (inner_w * 0.44).clamp(240.0, 380.0);
+                let input_w = (inner_w - label_col_w - 28.0).clamp(200.0, 420.0);
+                egui::Grid::new(format!("{id_salt}_grid_extra"))
+                    .num_columns(2)
+                    .min_col_width(label_col_w)
+                    .spacing([24.0, 12.0])
+                    .show(ui, |ui| {
+                        for k in extra_keys {
+                            if let Some(v) = props.get_mut(&k) {
+                                ui.label(RichText::new(&k).monospace().color(p.text));
+                                ui.add(egui::TextEdit::singleline(v).desired_width(input_w));
+                                ui.end_row();
                             }
-                        });
-                });
-            });
+                        }
+                    });
+            },
+        );
     }
 }
 
@@ -485,8 +466,7 @@ pub fn render_minecraft_properties_editor(
     props: &mut BTreeMap<String, String>,
     filter: &str,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+    chip_row(ui, |ui| {
         ui.label(RichText::new("Quick Presets:").strong().color(p.text_muted));
         if chip_button(ui, p, "SMP (Friends)", false).clicked() {
             apply_kv_preset(
@@ -576,8 +556,7 @@ pub fn render_terraria_properties_editor(
     props: &mut BTreeMap<String, String>,
     filter: &str,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+    chip_row(ui, |ui| {
         ui.label(RichText::new("Quick Presets:").strong().color(p.text_muted));
         if chip_button(ui, p, "Classic Co-op", false).clicked() {
             apply_kv_preset(
@@ -681,11 +660,11 @@ pub fn render_server_properties(
         );
 
         if state.mc_properties.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No properties loaded yet. Click 'Reload from Disk' (or create a server in My Servers).",
-                )
-                .color(p.text_muted),
+            inline_empty_state(
+                ui,
+                p,
+                Icon::Sliders,
+                "No properties loaded yet. Click 'Reload from Disk' (or create a server in My Servers).",
             );
         } else {
             let filter = state.global_filter.clone();
@@ -716,7 +695,7 @@ pub fn render_server_console(
                 worker.send(WorkerCommand::RefreshServerLive { slug: None });
             }
         });
-        ui.horizontal_wrapped(|ui| {
+        inline_form_row(ui, |ui| {
             ui.label(RichText::new("Minecraft Username:").color(p.text));
             ui.add(
                 egui::TextEdit::singleline(&mut state.whitelist_username_input)
@@ -742,11 +721,13 @@ pub fn render_server_console(
                 });
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         if state.whitelist_entries.is_empty() {
-            ui.label(
-                RichText::new("No whitelisted players found in whitelist.json.")
-                    .color(p.text_muted),
+            inline_empty_state(
+                ui,
+                p,
+                Icon::ShieldUser,
+                "No whitelisted players found in whitelist.json.",
             );
         } else {
             for entry in state.whitelist_entries.clone() {
@@ -799,18 +780,19 @@ pub fn render_server_console(
             "No console output yet. Start a managed server to stream logs.",
             280.0,
         );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let cmd_w = row_input_width(ui, 172.0, 560.0);
+        inline_form_row(ui, |ui| {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut state.console_command_input)
                     .hint_text("Enter console command (e.g. list, whitelist reload, save-all)")
-                    .desired_width(INPUT_WIDE_W),
+                    .desired_width(cmd_w),
             );
             let submit = icon_primary_button(
                 ui,
                 p,
                 Icon::Play,
-                "Send",
+                "Send Command",
                 !state.console_command_input.trim().is_empty(),
             )
             .clicked()
@@ -838,11 +820,10 @@ pub fn render_local_config(
 ) {
     section_card(ui, p, |ui| {
         section_heading(ui, p, Icon::Ports, "1. Choose Game Profile", None);
-        ui.add_space(8.0);
 
         let filter = state.global_filter.trim().to_ascii_lowercase();
         let profiles = state.profiles.clone();
-        ui.horizontal_wrapped(|ui| {
+        chip_row(ui, |ui| {
             for prof in &profiles {
                 if !filter.is_empty()
                     && !prof.display_name.to_ascii_lowercase().contains(&filter)
@@ -863,8 +844,8 @@ pub fn render_local_config(
             .iter()
             .find(|pr| pr.id == state.selected_profile_id)
         {
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
+            ui.add_space(12.0);
+            inline_form_row(ui, |ui| {
                 game_badge(ui, p, &prof.id);
                 ui.label(
                     RichText::new(format!("Profile ID: {}", prof.id))
@@ -926,8 +907,8 @@ pub fn render_local_config(
                         ));
                     }
                 });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
+                ui.add_space(6.0);
+                inline_form_row(ui, |ui| {
                     ui.label(RichText::new("Local Host:").color(p.text));
                     ui.add(
                         egui::TextEdit::singleline(&mut row.local_host)
@@ -963,12 +944,11 @@ pub fn render_local_config(
             });
         }
 
-        ui.add_space(8.0);
         let all_valid = state
             .mapping_rows
             .iter()
             .all(|r| validate_mapping_row(r).is_ok());
-        ui.horizontal(|ui| {
+        action_bar(ui, |ui| {
             if icon_primary_button(
                 ui,
                 p,

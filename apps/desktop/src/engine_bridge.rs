@@ -1,8 +1,9 @@
 //! Engine <-> UI bridge coordinator (`T-070`, `T-073`, `T-080`, `T-083`, `contracts.md` §13).
 //!
-//! Exposes thread-safe in-process engine control and a loopback JSON HTTP API for the desktop
-//! WebView2 shell (`apps/desktop/src/app.js`), coordinating profile validation, local target
-//! policy, QUIC tunnel establishment, 5-layer status reporting, and event draining.
+//! Exposes thread-safe in-process engine control for the standalone native desktop GUI
+//! (`apps/desktop/src/ui/`) and a headless JSON-only loopback API (`--headless`), coordinating
+//! profile validation, local target policy, QUIC tunnel establishment, 5-layer status reporting,
+//! and event draining.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -316,6 +317,8 @@ pub struct ProvisionServerRequestDto {
     pub profile_id: String,
     pub jar_path: Option<String>,
     #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
     pub accept_eula: bool,
     pub version: Option<String>,
     pub max_players: Option<u16>,
@@ -359,6 +362,8 @@ pub struct ManagedServerActionResponseDto {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub backup_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -434,7 +439,8 @@ const BUNDLED_TMODLOADER: &str = include_str!("../../../profiles/tmodloader.json
 const BUNDLED_L4D2: &str = include_str!("../../../profiles/l4d2.json");
 const BUNDLED_L4D1: &str = include_str!("../../../profiles/l4d1.json");
 
-/// Load bundled profiles into a [`Registry`], trying disk first and falling back to embedded.
+/// Load bundled profiles into a [`Registry`], trying disk first and falling back to the
+/// embedded JSON profiles compiled directly into the standalone binary.
 pub fn load_bundled_profiles() -> Registry {
     let candidates = [
         PathBuf::from("profiles"),
@@ -450,7 +456,15 @@ pub fn load_bundled_profiles() -> Registry {
         }
     }
 
-    Registry::load_dir(Path::new("profiles")).unwrap_or_default()
+    let embedded = [
+        ("l4d1.json", BUNDLED_L4D1),
+        ("l4d2.json", BUNDLED_L4D2),
+        ("minecraft-bedrock.json", BUNDLED_MINECRAFT_BEDROCK),
+        ("minecraft-java.json", BUNDLED_MINECRAFT_JAVA),
+        ("terraria.json", BUNDLED_TERRARIA),
+        ("tmodloader.json", BUNDLED_TMODLOADER),
+    ];
+    Registry::load_entries(&embedded).unwrap_or_default()
 }
 
 /// Internal mutable state protected by [`Mutex`].
@@ -804,16 +818,11 @@ impl EngineBridge {
         // Resolve candidate path for server.jar
         let candidate_path =
             if let Some(p) = req.jar_path.as_deref().filter(|s| !s.trim().is_empty()) {
-                PathBuf::from(p)
+                PathBuf::from(p.trim())
             } else {
-                let downloads_candidate = std::env::var("USERPROFILE")
+                std::env::var("USERPROFILE")
                     .map(|u| Path::new(&u).join("Downloads").join("server.jar"))
-                    .unwrap_or_else(|_| PathBuf::from("server.jar"));
-                if downloads_candidate.exists() {
-                    downloads_candidate
-                } else {
-                    PathBuf::from(r"C:\Users\chris\Downloads\server.jar")
-                }
+                    .unwrap_or_else(|_| PathBuf::from("server.jar"))
             };
 
         if !candidate_path.exists() {
@@ -823,9 +832,14 @@ impl EngineBridge {
             ));
         }
 
-        let expected_digest =
-            gtt_engine::Digest::parse_hex(gtt_engine::MINECRAFT_JAVA_OFFICIAL_SHA256)
-                .map_err(|e| format!("failed to parse official SHA-256: {e:?}"))?;
+        let expected_hex = req
+            .expected_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(gtt_engine::MINECRAFT_JAVA_OFFICIAL_SHA256);
+        let expected_digest = gtt_engine::Digest::parse_hex(expected_hex)
+            .map_err(|e| format!("invalid expected SHA-256 digest: {e:?}"))?;
 
         let artifact = gtt_engine::ArtifactSource {
             path: candidate_path,
@@ -873,6 +887,7 @@ impl EngineBridge {
             profile_id: Some(req.profile_id),
             version: status.version.clone(),
             server_port: Some(generated.server_port),
+            backup_id: None,
             message: Some(format!(
                 "Successfully provisioned Minecraft: Java Edition on local port {}",
                 generated.server_port
@@ -911,6 +926,7 @@ impl EngineBridge {
             profile_id: Some(req.profile_id),
             version: status.version.clone(),
             server_port: Some(port),
+            backup_id: None,
             message: Some("Managed Minecraft server process started".to_owned()),
             last_log_excerpt: Some(status.last_log_excerpt.clone()),
         })
@@ -939,6 +955,7 @@ impl EngineBridge {
             profile_id: Some(status.profile_id.clone()),
             version: status.version.clone(),
             server_port: None,
+            backup_id: None,
             message: Some("Managed server stopped".to_owned()),
             last_log_excerpt: Some(status.last_log_excerpt.clone()),
         })
@@ -983,6 +1000,7 @@ impl EngineBridge {
             profile_id: Some(profile_id),
             version: status.version.clone(),
             server_port: port,
+            backup_id: Some(backup_id.clone()),
             message: Some(format!("World backup {backup_id} created")),
             last_log_excerpt: Some(status.last_log_excerpt.clone()),
         })
@@ -1019,6 +1037,7 @@ impl EngineBridge {
             profile_id: Some(profile_id),
             version: status.version.clone(),
             server_port: port,
+            backup_id: Some(backup_id.clone()),
             message: Some(format!("World restored from backup {backup_id}")),
             last_log_excerpt: Some(status.last_log_excerpt.clone()),
         })
@@ -1044,6 +1063,7 @@ impl EngineBridge {
             profile_id: Some(status.profile_id.clone()),
             version: status.version.clone(),
             server_port: Some(port),
+            backup_id: status.last_backup_id.clone(),
             message: None,
             last_log_excerpt: Some(status.last_log_excerpt.clone()),
         })
@@ -2799,6 +2819,8 @@ impl EngineBridge {
             agent_token: String,
             host_agent_id: Option<String>,
             server_id: Option<String>,
+            server_slug: Option<String>,
+            preferred_transport: Option<String>,
         }
         let Ok(req) = serde_json::from_slice::<Req>(body) else {
             return Self::json_err(400, "control_plane_url and agent_token required");
@@ -2811,6 +2833,33 @@ impl EngineBridge {
         if !token.starts_with(HOST_AGENT_TOKEN_PREFIX) || token.len() > 256 {
             return Self::json_err(400, "agent_token must begin with gtt_ha_");
         }
+        let validated_slug = if let Some(ref raw) = req.server_slug {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if !gtt_engine::is_valid_server_slug(trimmed) {
+                return Self::json_err(400, "server_slug must match ^[a-z][a-z0-9-]{0,31}$");
+            } else {
+                Some(trimmed.to_owned())
+            }
+        } else {
+            None
+        };
+        let validated_tr = if let Some(ref raw) = req.preferred_transport {
+            let tr = raw.trim();
+            if tr.is_empty() {
+                None
+            } else if tr != "tailscale" && tr != "radmin" && tr != "both" && tr != "relay" {
+                return Self::json_err(
+                    400,
+                    "preferred_transport must be 'tailscale', 'radmin', 'both', or 'relay'",
+                );
+            } else {
+                Some(tr.to_owned())
+            }
+        } else {
+            None
+        };
         let Ok(mut guard) = self.agent_state.lock() else {
             return Self::json_err(500, "mutex poisoned");
         };
@@ -2823,6 +2872,12 @@ impl EngineBridge {
         guard.config.control_plane_url = Some(url);
         guard.config.host_agent_id = req.host_agent_id.filter(|s| !s.trim().is_empty());
         guard.config.server_id = req.server_id.filter(|s| !s.trim().is_empty());
+        if let Some(slug) = validated_slug {
+            guard.config.server_slug = slug;
+        }
+        if let Some(tr) = validated_tr {
+            guard.config.preferred_transport = tr;
+        }
         if let Err(e) = guard.config.save(&guard.data_root) {
             return Self::json_err(500, &e);
         }
@@ -2862,10 +2917,13 @@ impl EngineBridge {
             return Self::json_err(500, "mutex poisoned");
         };
         if let Some(slug) = req.server_slug {
-            if !gtt_engine::is_valid_server_slug(&slug) {
-                return Self::json_err(400, "server_slug must match ^[a-z][a-z0-9-]{0,31}$");
+            let trimmed = slug.trim();
+            if !trimmed.is_empty() {
+                if !gtt_engine::is_valid_server_slug(trimmed) {
+                    return Self::json_err(400, "server_slug must match ^[a-z][a-z0-9-]{0,31}$");
+                }
+                guard.config.server_slug = trimmed.to_owned();
             }
-            guard.config.server_slug = slug;
         }
         if let Some(tr) = req.preferred_transport {
             if tr != "tailscale" && tr != "radmin" && tr != "both" && tr != "relay" {

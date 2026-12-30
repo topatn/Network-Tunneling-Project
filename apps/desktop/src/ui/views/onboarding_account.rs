@@ -6,8 +6,8 @@ use std::path::Path;
 use eframe::egui::{self, RichText, Sense, Ui, Vec2};
 
 use crate::ui::components::{
-    accent_section_card, card_header, icon_primary_button, icon_secondary_button, section_card,
-    section_heading, status_badge, StatusTone, CARD_GAP,
+    accent_section_card, action_bar, card_header, icon_primary_button, icon_secondary_button,
+    inline_form_row, section_card, section_heading, status_badge, StatusTone, CARD_GAP,
 };
 use crate::ui::icons::{paint_brand_mark, Icon};
 use crate::ui::state::{
@@ -45,15 +45,13 @@ pub fn render_onboarding(ui: &mut Ui, p: GttPalette, state: &mut DesktopUiState,
 
     accent_section_card(ui, p, p.info, |ui| {
         section_heading(ui, p, Icon::Lock, "Privacy & Encryption Disclosure", None);
-        ui.add_space(8.0);
         ui.label(RichText::new(ONBOARDING_ENCRYPTION_DISCLOSURE).color(p.text));
     });
 
     ui.add_space(16.0);
     section_card(ui, p, |ui| {
         section_heading(ui, p, Icon::Sparkle, "Get Started", None);
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
+        action_bar(ui, |ui| {
             if icon_primary_button(ui, p, Icon::Servers, "Open My Servers", true).clicked() {
                 state.onboarding_completed = true;
                 state.active_view = NavView::MyServers;
@@ -121,8 +119,7 @@ pub fn render_account_privacy(
             RichText::new(format!("Host computer: {}", state.account_display_name))
                 .color(p.text_muted),
         );
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
+        action_bar(ui, |ui| {
             if icon_primary_button(
                 ui,
                 p,
@@ -157,8 +154,7 @@ pub fn render_account_privacy(
             "Appearance & Accessibility",
             None,
         );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        inline_form_row(ui, |ui| {
             ui.label(RichText::new("Color Theme:").color(p.text));
             let previous = state.theme_mode;
             egui::ComboBox::from_id_salt("account_theme_combo")
@@ -204,7 +200,6 @@ pub fn render_account_privacy(
     ui.add_space(CARD_GAP);
     section_card(ui, p, |ui| {
         section_heading(ui, p, Icon::LogoMark, "Application Environment", None);
-        ui.add_space(6.0);
         let ver = env!("CARGO_PKG_VERSION");
         let runtime_summary = if ver == "0.0.0" {
             "Native Windows Desktop Application · Standard User Mode (No Admin Required)".to_owned()

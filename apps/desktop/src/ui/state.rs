@@ -1064,6 +1064,15 @@ impl DesktopUiState {
     /// Hydrates persisted overlay/Web Panel form fields on the first snapshot and keeps
     /// `selected_server_detail` synchronized with live state transitions in `servers`.
     pub fn apply_overview(&mut self, bundle: OverviewBundle) {
+        if let Some(last_bkp) = bundle
+            .status
+            .as_ref()
+            .and_then(|s| s.managed_server.last_backup_id.as_ref())
+        {
+            if !self.managed_draft.backup_ids.contains(last_bkp) {
+                self.managed_draft.backup_ids.insert(0, last_bkp.clone());
+            }
+        }
         self.status = bundle.status;
         self.managed_status = bundle.managed;
         self.servers = bundle.servers;
