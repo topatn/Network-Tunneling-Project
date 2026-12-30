@@ -1,37 +1,35 @@
-//! Standalone native Windows desktop application executable for Game Tunnel Tooling (GTT)
-//! (`T-070`, `T-073`, `T-080`, `T-081`, `T-100`, `T-101`, `T-102`, `ADR-005`, `DESIGN.md`).
+//! Standalone native desktop application executable for Game Tunnel Tooling (GTT)
+//! (`T-070`, `T-073`, `T-080`–`T-088`, `T-100`, `T-101`, `T-102`, `ADR-005`, `DESIGN.md`).
 //!
-//! Embeds all frontend assets (HTML, tokens.css, app.css, app.js) and the Windows `asInvoker`
-//! application manifest into the binary, provides CLI entrypoints for per-user installation,
-//! WebView2 runtime detection, startup self-checks, and clean uninstallation, and hosts an
-//! in-memory loopback HTTP server and Engine bridge on `127.0.0.1` for the standalone WebView2/Edge window.
+//! Runs directly as a pure-Rust native GUI application (`eframe`/`egui` + AccessKit) calling
+//! [`EngineBridge`] in-process with **zero HTML, zero CSS/JS, zero WebView2, and zero browser
+//! launching**. Also provides non-interactive CLI subcommands (`--self-check`, `--verify-webview2`,
+//! `--install-per-user`, `--uninstall-per-user`) and a `--headless` / `--no-open` JSON-only
+//! loopback API mode for Linux `systemd` and automated E2E tests.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::env;
 use std::fs;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use gtt_desktop::engine_bridge::EngineBridge;
+use gtt_desktop::engine_bridge::{load_bundled_profiles, EngineBridge};
 use gtt_desktop::http_server::{
-    generate_session_token, inject_session_meta, is_allowed_loopback_origin, read_http_request,
-    verify_session_token, HttpReadError,
+    generate_session_token, is_allowed_loopback_origin, is_headless_session_request_allowed,
+    read_http_request, verify_session_token, HttpReadError,
 };
 use gtt_desktop::packaging::{
     verify_manifest_as_invoker, PerUserInstaller, PerUserPaths, UninstallOptions, Uninstaller,
     WebView2Probe, APPLICATION_MANIFEST_XML,
 };
-
-const INDEX_HTML: &str = include_str!("../index.html");
-const TOKENS_CSS: &str = include_str!("tokens.css");
-const APP_CSS: &str = include_str!("app.css");
-const APP_JS: &str = include_str!("app.js");
-const PANEL_EXT_JS: &str = include_str!("panel-ext.js");
+use gtt_desktop::ui::theme::verify_design_contrast_pairs;
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2)
@@ -43,29 +41,30 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
 
-    // 1. `--self-check`: verify embedded assets + `asInvoker` manifest policy (`T-100`, `T-101`).
+    // 1. `--self-check`: verify `asInvoker` manifest, bundled game profiles, and WCAG AA tokens.
     if args.iter().any(|a| a == "--self-check") {
         if let Err(e) = verify_manifest_as_invoker(APPLICATION_MANIFEST_XML) {
             eprintln!("[ERROR] Self-check failed: {e}");
             return ExitCode::FAILURE;
         }
-        if INDEX_HTML.is_empty()
-            || TOKENS_CSS.is_empty()
-            || APP_CSS.is_empty()
-            || APP_JS.is_empty()
-            || PANEL_EXT_JS.is_empty()
-        {
-            eprintln!("[ERROR] Self-check failed: embedded UI assets are empty");
+        if let Err(e) = verify_design_contrast_pairs() {
+            eprintln!("[ERROR] Self-check failed: {e}");
+            return ExitCode::FAILURE;
+        }
+        let profiles = load_bundled_profiles();
+        if profiles.is_empty() {
+            eprintln!("[ERROR] Self-check failed: no bundled game profiles loaded");
             return ExitCode::FAILURE;
         }
         println!(
-            "{{\"status\":\"ok\",\"version\":{:?},\"execution_level\":\"asInvoker\"}}",
-            env!("CARGO_PKG_VERSION")
+            "{{\"status\":\"ok\",\"version\":{:?},\"ui_mode\":\"native_egui\",\"execution_level\":\"asInvoker\",\"profiles\":{}}}",
+            env!("CARGO_PKG_VERSION"),
+            profiles.len()
         );
         return ExitCode::SUCCESS;
     }
 
-    // 2. `--verify-webview2`: probe Evergreen WebView2 runtime status (`T-100`, `INST-005`).
+    // 2. `--verify-webview2`: keep structured probe CLI for installer/packaging compatibility.
     if args.iter().any(|a| a == "--verify-webview2") {
         let probe = WebView2Probe::from_host_system();
         let status = probe.evaluate();
@@ -81,7 +80,7 @@ fn main() -> ExitCode {
         }
     }
 
-    // 3. `--install-per-user <localappdata_dir> [--version <ver>]`: install per-user (`T-100`, `INST-001`, `SEC-012`).
+    // 3. `--install-per-user <localappdata_dir> [--version <ver>]` (`T-100`, `INST-001`, `SEC-012`).
     if let Some(base_dir) = flag_value(&args, "--install-per-user") {
         let version = flag_value(&args, "--version").unwrap_or("0.1.0");
         let paths = match PerUserPaths::from_local_app_data(Path::new(base_dir)) {
@@ -145,19 +144,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let no_open = args.iter().any(|a| a == "--no-open" || a == "--headless");
-    let allow_lan_ui = args.iter().any(|a| a == "--allow-lan-ui");
-    let bind_host = flag_value(&args, "--host").unwrap_or("127.0.0.1");
-    let target_port: Option<u16> = flag_value(&args, "--port").and_then(|p| p.parse().ok());
-
-    if !matches!(bind_host, "127.0.0.1" | "localhost" | "::1") && !allow_lan_ui {
-        eprintln!(
-            "[ERROR] Refusing to bind desktop shell to non-loopback host '{bind_host}' without --allow-lan-ui (PNL-008)."
-        );
-        return ExitCode::FAILURE;
-    }
-
-    // 5. Initialize EngineBridge coordinator (`T-070`, `T-073`, `contracts.md` §13)
+    // 5. Initialize in-process EngineBridge coordinator (`T-070`, `T-073`, `contracts.md` §13).
     let bridge = match EngineBridge::new() {
         Ok(b) => Arc::new(b),
         Err(e) => {
@@ -165,8 +152,40 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let agent_stop = bridge.start_host_agent_worker();
 
-    // Bind listener (try target port, then 5173..=5180, then auto-assigned 0)
+    // 6. Headless JSON API mode (`--headless` / `--no-open`) for Linux systemd & E2E tests.
+    let headless = args.iter().any(|a| a == "--headless" || a == "--no-open");
+    if headless {
+        let code = run_headless_api(&args, Arc::clone(&bridge));
+        agent_stop.store(true, Ordering::Relaxed);
+        return code;
+    }
+
+    // 7. Default mode: launch pure-Rust native standalone GUI window (zero HTML / zero browser).
+    let result = gtt_desktop::ui::run_native_app(Arc::clone(&bridge));
+    agent_stop.store(true, Ordering::Relaxed);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("[ERROR] {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_headless_api(args: &[String], bridge: Arc<EngineBridge>) -> ExitCode {
+    let allow_lan_ui = args.iter().any(|a| a == "--allow-lan-ui");
+    let bind_host = flag_value(args, "--host").unwrap_or("127.0.0.1");
+    let target_port: Option<u16> = flag_value(args, "--port").and_then(|p| p.parse().ok());
+
+    if !matches!(bind_host, "127.0.0.1" | "localhost" | "::1") && !allow_lan_ui {
+        eprintln!(
+            "[ERROR] Refusing to bind headless API to non-loopback host '{bind_host}' without --allow-lan-ui (PNL-008)."
+        );
+        return ExitCode::FAILURE;
+    }
+
     let listener = match target_port {
         Some(p) => match TcpListener::bind((bind_host, p)) {
             Ok(l) => l,
@@ -207,31 +226,17 @@ fn main() -> ExitCode {
     let port = local_addr.port();
     let url = format!("http://{bind_host}:{port}");
     let session_token = Arc::new(generate_session_token());
-    let agent_stop = bridge.start_host_agent_worker();
 
-    println!("\n======================================================");
-    println!(" Game Tunnel Tooling (GTT) Desktop Shell Running!     ");
-    println!(" Web UI URL: {url}                                    ");
-    println!(" Engine API: {url}/api/engine/status                  ");
-    println!(" Keep this console window open while using GTT.       ");
-    println!(" Press Ctrl+C to stop.                                ");
-    println!("======================================================\n");
+    println!("[INFO] GTT headless JSON API listening on {url}");
+    println!("Engine API URL: {url}");
 
-    // Launch standalone window in app mode if requested
-    if !no_open {
-        launch_window(&url);
-    } else {
-        println!("[INFO] Running in headless mode (--no-open). Access via {url}");
-    }
-
-    // Serve incoming connections on listener
     for stream_res in listener.incoming() {
         match stream_res {
             Ok(stream) => {
                 let bridge_clone = Arc::clone(&bridge);
                 let token_clone = Arc::clone(&session_token);
                 thread::spawn(move || {
-                    handle_connection(stream, &bridge_clone, port, &token_clone);
+                    handle_headless_connection(stream, &bridge_clone, port, &token_clone);
                 });
             }
             Err(e) => {
@@ -240,11 +245,10 @@ fn main() -> ExitCode {
         }
     }
 
-    agent_stop.store(true, Ordering::Relaxed);
     ExitCode::SUCCESS
 }
 
-fn handle_connection(
+fn handle_headless_connection(
     mut stream: TcpStream,
     bridge: &EngineBridge,
     bound_port: u16,
@@ -278,7 +282,50 @@ fn handle_connection(
     let method = req.method.as_str();
     let clean_path = req.path.as_str();
 
-    // 1. Dispatch Engine API endpoints (`/api/engine/*`, `contracts.md` §13, `PNL-008`)
+    // 1. JSON health root (zero HTML).
+    if clean_path == "/" && matches!(method, "GET" | "HEAD") {
+        let body =
+            b"{\"status\":\"ok\",\"mode\":\"headless\",\"engine_api\":\"/api/engine/status\"}";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        if method == "GET" {
+            let _ = stream.write_all(body);
+        }
+        return;
+    }
+
+    // 2. Non-browser headless session bootstrap endpoint (rejects any Origin header, `PNL-008`).
+    if clean_path == "/api/session" && matches!(method, "GET" | "HEAD") {
+        if !is_headless_session_request_allowed(req.origin.as_deref()) {
+            let msg = b"{\"error\":\"browser origin not allowed on headless session endpoint\"}";
+            let resp = format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                msg.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            if method == "GET" {
+                let _ = stream.write_all(msg);
+            }
+            return;
+        }
+        let body = format!(
+            "{{\"status\":\"ok\",\"mode\":\"headless\",\"session_token\":\"{session_token}\"}}"
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        if method == "GET" {
+            let _ = stream.write_all(body.as_bytes());
+        }
+        return;
+    }
+
+    // 3. Engine API endpoints (`/api/engine/*`, `contracts.md` §13, `PNL-008`).
     if clean_path.starts_with("/api/engine") {
         let origin_ref = req.origin.as_deref();
         if !is_allowed_loopback_origin(origin_ref, bound_port) {
@@ -329,9 +376,9 @@ fn handle_connection(
             502 => "Bad Gateway",
             _ => "Internal Server Error",
         };
-        let content_len = body.len();
         let header = format!(
-            "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\n{cors_header}X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{cors_header}X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+            body.len()
         );
         let _ = stream.write_all(header.as_bytes());
         if method != "HEAD" {
@@ -340,108 +387,13 @@ fn handle_connection(
         return;
     }
 
-    if method != "GET" && method != "HEAD" {
-        let response = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n";
-        let _ = stream.write_all(response.as_bytes());
-        return;
-    }
-
-    // 2. Dispatch embedded static frontend assets
-    if matches!(clean_path, "/" | "/index.html") {
-        let rendered = inject_session_meta(INDEX_HTML, session_token);
-        let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            rendered.len()
-        );
-        let _ = stream.write_all(header.as_bytes());
-        if method == "GET" {
-            let _ = stream.write_all(rendered.as_bytes());
-        }
-        return;
-    }
-
-    let (content_type, body) = match clean_path {
-        "/src/tokens.css" => ("text/css; charset=utf-8", TOKENS_CSS),
-        "/src/app.css" => ("text/css; charset=utf-8", APP_CSS),
-        "/src/app.js" => ("application/javascript; charset=utf-8", APP_JS),
-        "/src/panel-ext.js" => ("application/javascript; charset=utf-8", PANEL_EXT_JS),
-        _ => {
-            let response = "HTTP/1.1 404 Not Found\r\nContent-Length: 13\r\n\r\n404 Not Found";
-            let _ = stream.write_all(response.as_bytes());
-            return;
-        }
-    };
-
-    let content_len = body.len();
-    let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {content_len}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+    let msg = b"{\"error\":\"not_found\"}";
+    let resp = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        msg.len()
     );
-
-    let _ = stream.write_all(header.as_bytes());
-    if method == "GET" {
-        let _ = stream.write_all(body.as_bytes());
-    }
-}
-
-fn launch_window(url: &str) {
-    if cfg!(windows) {
-        let edge_paths = [
-            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-            "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-        ];
-
-        let user_data_dir = env::var("LOCALAPPDATA")
-            .map(|p| Path::new(&p).join("GTT").join("webview-profile"))
-            .unwrap_or_else(|_| env::temp_dir().join("gtt-webview-profile"));
-
-        let _ = fs::create_dir_all(&user_data_dir);
-        let user_data_arg = format!("--user-data-dir={}", user_data_dir.display());
-
-        for path in edge_paths {
-            if Path::new(path).exists() {
-                println!("[INFO] Opening GTT standalone window via WebView2/Edge...");
-                let app_arg = format!("--app={url}");
-                if Command::new(path)
-                    .args([
-                        &app_arg,
-                        &user_data_arg,
-                        "--window-size=980,720",
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                    ])
-                    .spawn()
-                    .is_ok()
-                {
-                    return;
-                }
-            }
-        }
-
-        // Windows fallback: system browser
-        println!("[INFO] Opening in default web browser: {url}");
-        let _ = Command::new("cmd").args(["/c", "start", url]).spawn();
-    } else {
-        // Linux / Unix desktop environments: try app-mode browser first, then xdg-open
-        let linux_app_browsers = [
-            "google-chrome",
-            "chromium-browser",
-            "chromium",
-            "microsoft-edge",
-            "brave-browser",
-        ];
-        let app_arg = format!("--app={url}");
-        for browser in linux_app_browsers {
-            if Command::new(browser)
-                .args([&app_arg, "--window-size=980,720", "--no-first-run"])
-                .spawn()
-                .is_ok()
-            {
-                println!("[INFO] Opening GTT standalone window via {browser}...");
-                return;
-            }
-        }
-
-        println!("[INFO] Opening in default web browser via xdg-open: {url}");
-        let _ = Command::new("xdg-open").arg(url).spawn();
+    let _ = stream.write_all(resp.as_bytes());
+    if method != "HEAD" {
+        let _ = stream.write_all(msg);
     }
 }

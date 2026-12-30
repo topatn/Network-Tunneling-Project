@@ -11,3 +11,4 @@ pub mod host_agent;
 pub mod http_server;
 pub mod packaging;
 pub mod server_registry;
+pub mod ui;

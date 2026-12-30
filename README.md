@@ -21,7 +21,7 @@ A Windows desktop application that lets people host multiplayer game servers on 
 
 The codebase is organized into modular Rust crates, desktop application frontend assets, database migrations, and automated verification suites:
 
-- [`apps/desktop/`](file:///c:/Users/chris/Documents/Network%20Tunneling%20Project/apps/desktop/): Windows desktop application shell (WebView2, embedded static assets, native HTTP loopback dispatcher, encrypted credential vault, and `EngineBridge` coordinator).
+- [`apps/desktop/`](file:///e:/Projects/Network%20Tunneling%20Project/apps/desktop/): Pure-Rust standalone native desktop application (`eframe`/`egui` + AccessKit, zero HTML/browser/WebView2), in-process `EngineBridge` coordinator, encrypted credential vault, and `--headless` JSON API mode.
 - [`crates/engine/`](file:///c:/Users/chris/Documents/Network%20Tunneling%20Project/crates/engine/): Tunnel client engine managing QUIC connections, local target policy dialing, reachability probes, and players-seen counting.
 - [`crates/relay/`](file:///c:/Users/chris/Documents/Network%20Tunneling%20Project/crates/relay/): High-throughput relay node handling token verification, default-deny guest admission enforcement, capacity limits, and TCP/UDP stream forwarding.
 - [`crates/control-plane/`](file:///c:/Users/chris/Documents/Network%20Tunneling%20Project/crates/control-plane/): API server managing accounts, PKCE S256 authentication with token rotation, tunnel allocations, invitations, and audit logging.
@@ -41,8 +41,8 @@ GTT is designed to run with **zero administrator privileges** (`SEC-012`). All a
 
 ### 3.1 System Requirements
 
-- **Operating System:** Windows 10 (version 1809+) or Windows 11 64-bit.
-- **Web Browser / Runtime:** Microsoft Edge or Microsoft Edge WebView2 Evergreen Runtime (pre-installed on Windows 10 and 11).
+- **Operating System:** Windows 10 (version 1809+) or Windows 11 64-bit (also builds natively for Linux x86_64).
+- **Graphics / Runtime:** Standard OpenGL-capable desktop GPU (zero browser or WebView2 runtime required).
 - **Java Runtime (Optional):** Java 25 or newer (`SRV-018`). Only required if using the built-in managed Minecraft: Java Edition server.
 - **Network:** Standard broadband internet connection. Router port forwarding and static public IPs are **not** needed.
 
@@ -55,13 +55,17 @@ To build and run the application directly:
 rustc --version
 cargo --version
 
-# 2. Run the desktop application with embedded assets and local engine bridge
+# 2. Run the standalone native desktop application (zero HTML / zero browser)
 cargo run -p gtt-desktop
 ```
 
-GTT will:
-1. Start the native engine HTTP bridge on `http://127.0.0.1:5173`.
-2. Automatically launch the desktop standalone window using Edge / WebView2.
+GTT opens directly as a standalone native desktop window calling `EngineBridge` in-process.
+To build the standalone release executable (no console window on Windows):
+
+```powershell
+cargo build --release -p gtt-desktop
+.\target\release\gtt-desktop.exe
+```
 
 ### 3.3 Method B: Per-User Installation (`INST-001`, `INST-002`)
 
@@ -267,8 +271,8 @@ python scripts/check_contrast.py --strict
 # Run the entire workspace unit and integration test suite
 cargo test --workspace --all-targets
 
-# Run desktop UI frontend test harness (8 suites)
-npm test --prefix apps/desktop
+# Run native desktop UI requirements test suite (T-080..T-088, T-134)
+cargo test -p gtt-desktop --test native_ui_tests
 
 # Run desktop native packaging and updater lifecycle tests
 cargo test -p gtt-desktop --test packaging_lifecycle

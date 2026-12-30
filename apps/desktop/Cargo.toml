@@ -9,6 +9,13 @@ publish.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
+eframe = { version = "0.35.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
 gtt-engine = { path = "../../crates/engine", version = "0.0.0" }
 gtt-profiles = { path = "../../crates/profiles", version = "0.0.0" }
 gtt-protocol = { path = "../../crates/protocol", version = "0.0.0" }

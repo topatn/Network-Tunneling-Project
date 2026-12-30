@@ -115,7 +115,7 @@ async function run() {
     desktopProc.stdout.on("data", (d) => {
       const s = d.toString("utf8");
       desktopLogs += s;
-      const m = /Web UI URL:\s*(http:\/\/127\.0\.0\.1:\d+)/.exec(desktopLogs);
+      const m = /(?:Engine API URL|Web UI URL):\s*(http:\/\/127\.0\.0\.1:\d+)/.exec(desktopLogs);
       if (m) desktopUrl = m[1];
     });
     desktopProc.stderr.on("data", (d) => {
@@ -124,12 +124,24 @@ async function run() {
 
     await waitFor(() => desktopUrl, 10_000, 100, "gtt-desktop startup URL");
 
-    // 2. Fetch index HTML and extract per-launch X-GTT-Session token.
+    // 2. Fetch headless JSON root (no HTML) and retrieve per-launch X-GTT-Session token.
     const idx = await httpReq(desktopUrl, "GET", "/");
     assert.equal(idx.status, 200);
-    const tokMatch = /<meta\s+name="gtt-session"\s+content="([^"]+)"/.exec(idx.text);
-    assert.ok(tokMatch && tokMatch[1].length >= 32, "gtt-desktop must inject per-launch session token");
-    const sessionToken = tokMatch[1];
+    assert.equal(idx.json && idx.json.mode, "headless");
+
+    // Verify browser cross-origin request to /api/session is rejected with 403.
+    const badSess = await httpReq(desktopUrl, "GET", "/api/session", {
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(badSess.status, 403, "headless /api/session must reject requests carrying Origin");
+
+    const sess = await httpReq(desktopUrl, "GET", "/api/session");
+    assert.equal(sess.status, 200);
+    const sessionToken = sess.json && sess.json.session_token;
+    assert.ok(
+      typeof sessionToken === "string" && sessionToken.length >= 32,
+      "gtt-desktop headless /api/session must return per-launch session token"
+    );
 
     // Verify missing X-GTT-Session is rejected with 401.
     const unauthPair = await httpReq(desktopUrl, "POST", "/api/engine/agent/pair", {

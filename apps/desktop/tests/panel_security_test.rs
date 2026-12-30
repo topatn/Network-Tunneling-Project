@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use gtt_desktop::engine_bridge::EngineBridge;
 use gtt_desktop::host_agent::{validate_control_plane_url, AGENT_CONFIG_FILE};
 use gtt_desktop::http_server::{
-    generate_session_token, inject_session_meta, is_allowed_loopback_origin, read_http_request,
-    verify_session_token, UI_SESSION_TOKEN_PREFIX,
+    generate_session_token, is_allowed_loopback_origin, is_headless_session_request_allowed,
+    read_http_request, verify_session_token, UI_SESSION_TOKEN_PREFIX,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -67,7 +67,7 @@ fn loopback_origin_guard_accepts_exact_port_and_rejects_foreign_origins() {
 }
 
 #[test]
-fn session_token_generation_verification_and_meta_injection() {
+fn session_token_generation_verification_and_headless_origin_guard() {
     let tok_a = generate_session_token();
     let tok_b = generate_session_token();
     assert!(tok_a.starts_with(UI_SESSION_TOKEN_PREFIX));
@@ -80,9 +80,13 @@ fn session_token_generation_verification_and_meta_injection() {
     assert!(!verify_session_token(Some(&tok_b), &tok_a));
     assert!(!verify_session_token(tok_a.get(..16), &tok_a));
 
-    let html = "<!doctype html><html><head><title>GTT</title></head><body></body></html>";
-    let rendered = inject_session_meta(html, &tok_a);
-    assert!(rendered.contains(&format!("<meta name=\"gtt-session\" content=\"{tok_a}\">")));
+    assert!(is_headless_session_request_allowed(None));
+    assert!(!is_headless_session_request_allowed(Some(
+        "http://127.0.0.1:5173"
+    )));
+    assert!(!is_headless_session_request_allowed(Some(
+        "https://evil.example"
+    )));
 }
 
 #[test]

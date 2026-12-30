@@ -91,11 +91,10 @@ pub fn verify_session_token(provided: Option<&str>, expected: &str) -> bool {
     gtt_protocol::constant_time_eq_32(&a, &b) && raw.len() == expected.len()
 }
 
-/// Inject `<meta name="gtt-session" ...>` into the served HTML `<head>` so same-origin scripts
-/// authenticate to `/api/engine/*` without storing the token in `localStorage`.
-pub fn inject_session_meta(html: &str, token: &str) -> String {
-    let tag = format!("<head>\n  <meta name=\"gtt-session\" content=\"{token}\">");
-    html.replacen("<head>", &tag, 1)
+/// Return `true` only when a headless `/api/session` request carries no browser `Origin` header,
+/// preventing cross-origin web pages from reading the per-launch loopback token (`PNL-008`).
+pub fn is_headless_session_request_allowed(origin: Option<&str>) -> bool {
+    origin.is_none()
 }
 
 /// Errors that can occur when reading an HTTP request from a stream.

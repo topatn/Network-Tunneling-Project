@@ -104,9 +104,13 @@ def exercise_cli_installer_and_uninstaller(binary_path: pathlib.Path) -> None:
     if self_check.returncode != 0:
         raise AssertionError(f"--self-check failed: {self_check.stderr}")
     payload = json.loads(self_check.stdout.strip())
-    if payload.get("status") != "ok" or payload.get("execution_level") != "asInvoker":
+    if (
+        payload.get("status") != "ok"
+        or payload.get("execution_level") != "asInvoker"
+        or payload.get("ui_mode") != "native_egui"
+    ):
         raise AssertionError(f"Unexpected --self-check payload: {payload}")
-    print("[PASS] Step 3: gtt-desktop --self-check verified embedded assets and asInvoker policy.")
+    print("[PASS] Step 3: gtt-desktop --self-check verified native_egui UI, contrast tokens, and asInvoker policy.")
 
     # 2. Verify `--verify-webview2`
     wv2 = subprocess.run([str(binary_path), "--verify-webview2"], capture_output=True, text=True)

@@ -3816,4 +3816,73 @@ impl EngineBridge {
             _ => Self::json_err(404, "not_found"),
         }
     }
+
+    /// Invoke any `/api/engine/*` handler directly in-process without opening a TCP socket.
+    ///
+    /// Used by the native `eframe`/`egui` desktop UI so all backend operations run directly in
+    /// Rust memory with zero localhost HTTP server or HTML layer.
+    pub fn invoke_json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let payload = match body {
+            Some(v) => serde_json::to_vec(v)
+                .map_err(|e| format!("failed to serialize request body: {e}"))?,
+            None => Vec::new(),
+        };
+        let (status, _content_type, resp_bytes) = self.handle_http_request(method, path, &payload);
+        let parsed: serde_json::Value = if resp_bytes.is_empty() {
+            serde_json::json!({ "ok": (200..300).contains(&status) })
+        } else {
+            serde_json::from_slice(&resp_bytes).unwrap_or_else(|_| {
+                serde_json::json!({
+                    "raw": String::from_utf8_lossy(&resp_bytes).to_string()
+                })
+            })
+        };
+        if (200..300).contains(&status) {
+            Ok(parsed)
+        } else {
+            let msg = parsed
+                .get("error")
+                .and_then(|v| v.as_str())
+                .or_else(|| parsed.get("message").and_then(|v| v.as_str()))
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    format!("engine request {method} {path} failed (HTTP {status})")
+                });
+            Err(msg)
+        }
+    }
+
+    /// Return the per-user GTT data directory (`%LOCALAPPDATA%\GTT`).
+    pub fn data_root(&self) -> PathBuf {
+        self.agent_state
+            .lock()
+            .map(|g| g.data_root.clone())
+            .unwrap_or_else(|_| std::env::temp_dir().join("GTT"))
+    }
+
+    /// Return the currently selected game profile identifier.
+    pub fn active_profile_id(&self) -> String {
+        self.inner
+            .lock()
+            .map(|g| g.active_profile_id.clone())
+            .unwrap_or_else(|_| "minecraft-java".to_owned())
+    }
+
+    /// Return all bundled game profiles loaded in the engine registry.
+    pub fn list_profiles(&self) -> Vec<Profile> {
+        self.inner
+            .lock()
+            .map(|g| {
+                g.registry
+                    .ids()
+                    .filter_map(|id| g.registry.get(id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }

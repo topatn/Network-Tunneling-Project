@@ -102,30 +102,12 @@ def main() -> None:
         env=env,
     )
 
-    npm_exe = shutil.which("npm") or ("npm.cmd" if sys.platform == "win32" else "npm")
-    node_exe = shutil.which("node") or "node"
-
-    # 4. T-081: Desktop onboarding and sign-in UI test suite
+    # 4. T-080..T-088: Native Rust desktop UI test suite (onboarding, sign-in, contrast, status)
     run_checked(
-        [node_exe, "apps/desktop/tests/onboarding_and_signin_test.js"],
-        "T-081: Desktop onboarding, browser sign-in & sign-out UI test suite (FR-001, UX-001)",
+        cargo_prefix + ["test", "-p", "gtt-desktop", "--test", "native_ui_tests"],
+        "T-080..T-088: Native Rust desktop UI test suite (FR-001, UX-001..UX-007)",
+        env=env,
     )
-
-    # 5. Full Desktop UI Test Suite (all 8 suites)
-    run_checked(
-        [npm_exe, "test", "--prefix", "apps/desktop"],
-        "T-080..T-088: Full desktop test harness (8 suites)",
-    )
-
-    # 6. Quality: Taste-skill linter (0 FAIL, 0 WARN)
-    linter_path = pathlib.Path.home() / ".gemini" / "config" / "skills" / "design-taste-frontend" / "scripts" / "lint.mjs"
-    if linter_path.exists():
-        run_checked(
-            [node_exe, str(linter_path), "--app", "apps/desktop"],
-            "Quality: Design-taste frontend linter (0 FAIL, 0 WARN)",
-        )
-    else:
-        print("[SKIP] Taste-skill linter not found at default global path.")
 
     # 7. Quality: Strict WCAG AA contrast check
     run_checked(

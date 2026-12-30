@@ -1,47 +1,42 @@
-# GTT Desktop Application Shell (T-080 & T-081)
+# GTT Standalone Native Desktop Application (`apps/desktop`)
 
-**Status:** IMPLEMENTED & LOCALLY VERIFIED.  
-**Authoritative Requirements:** `UX-005` (Contrast & Color Tokens), `UX-007` (Light/Dark Theme Support), `UX-001` (First-Run Onboarding), `UX-002` (3-Part Independent Status Indicators), `UX-006` (Stop Confirmation with Active Guests), `FR-001` (Browser Sign-in), `PRIV-005` & `SEC-011` (Verbatim Encryption Disclosure).
+**Status:** IMPLEMENTED & VERIFIED (Pure-Rust Native GUI via `eframe`/`egui` + AccessKit — Zero HTML, Zero Browser, Zero WebView2).
+**Authoritative Requirements:** `UX-005` (Contrast & Color Tokens), `UX-007` (Light/Dark Theme Support), `UX-001` (First-Run Onboarding), `UX-002` (3-Part Independent Status Indicators), `UX-006` (Stop Confirmation with Active Guests), `FR-001` (Browser Sign-in), `PRIV-005` & `SEC-011` (Verbatim Encryption Disclosure), `SRV-001`–`SRV-018` (Host-Local Server Provisioning).
 
 ---
 
-## 1. How to Test on Your Desktop
+## 1. Running the Standalone Native Application
 
-You can test the GTT Desktop UI immediately on your Windows desktop using either method below:
-
-### Method 1: Local HTTP Server (Recommended)
-From the repository root, start the zero-dependency local preview server (defaults to port `5173`, automatically tries the next port if busy, or accepts any custom port):
-
+### Development Run
 ```powershell
-node apps/desktop/server.js
-# Or specify any port:
-# node apps/desktop/server.js 8085
+cargo run -p gtt-desktop
 ```
 
-Then open your browser to:
-👉 **[http://127.0.0.1:5173](http://127.0.0.1:5173)** (or the port logged in your terminal)
+### Standalone Release Executable (No Console Window on Windows)
+```powershell
+cargo build --release -p gtt-desktop
+.\target\release\gtt-desktop.exe
+```
 
-### Method 2: Direct File Open
-You can also open the file directly in Microsoft Edge, Google Chrome, or any browser:
-👉 `file:///c:/Users/chris/Documents/Network Tunneling Project/apps/desktop/index.html`
+Launching `gtt-desktop.exe` opens a native desktop window directly with **no HTML files, no localhost HTTP server, no Edge/browser process, and no WebView2 dependency**. All backend engine, server-manager, overlay network, and credential vault calls run directly in-process over a non-blocking worker thread.
+
+### Headless JSON API Mode (Linux `systemd` & Automated E2E Tests)
+```powershell
+gtt-desktop.exe --headless --port 5173
+```
+Serves only the loopback JSON API (`/api/engine/*` + non-browser `/api/session`, zero HTML).
 
 ---
 
-## 2. Interactive Features to Test
+## 2. Running Automated Tests
 
-1. **Light & Dark Theme Toggle (`UX-007`, `UX-005`):**
-   - In the sidebar footer, switch between **Follow System**, **Light Theme**, and **Dark Theme**.
-   - Contrast is verified across all 22 defined token pairs (`check_contrast.py`).
-2. **First-Run Onboarding (S1, `FR-001`, `UX-001`):**
-   - Notice the prominent plain-language explanation and verbatim encryption disclosure from `docs/privacy-notice.md`.
-   - Click **"Sign In with Browser"** to test the system browser handoff screen (S2).
-3. **Three-Layer Independent Status Machine (S7, `UX-002`, `FR-010`):**
-   - Click **"Tunnel Dashboard"** in the sidebar.
-   - Observe the three distinct status indicators (Tunnel Connection, Local Game Server, Guest Traffic Observed).
-   - In accordance with `DESIGN.md` §1 and `user-flows.md` §0, these three indicators are never combined into a single status.
-4. **Game Profile Selection (S4, `FR-002`, `GAME-009`):**
-   - Click between Minecraft Java, Minecraft Bedrock, Terraria, and Left 4 Dead 2 to observe dynamic port and protocol switching.
-5. **Tunnel Lifecycle & Active Player Protection (`UX-006`):**
-   - Click **"Start Tunnel"**: status changes from `Not running` -> `Connecting` (spinner) -> `Connected` (green check).
-   - Click **"Copy Address"**: copies public address with toast notification.
-   - Click **"Stop Tunnel"**: because active guest traffic is observed (3 players seen), the app requires explicit confirmation: *"Disconnect Active Players? Stopping now will immediately disconnect them from the game."*
+```powershell
+# Run all native desktop UI, engine bridge, security, and packaging tests
+cargo test -p gtt-desktop
+
+# Run the native UI requirements suite specifically (T-080..T-088, T-134)
+cargo test -p gtt-desktop --test native_ui_tests
+
+# Verify self-check (asInvoker manifest, bundled profiles, 22 WCAG AA contrast pairs)
+.\target\release\gtt-desktop.exe --self-check | Out-Host
+```

@@ -1,0 +1,8 @@
+# Use rustup's bundled `ld.lld.exe` via the response-file quoting wrapper on
+# `x86_64-pc-windows-gnu`. GNU `ld.exe` mislinks `raw-dylib` short import
+# libraries (e.g. `windows` / `windows-sys` pulled in by `eframe`), causing
+# `.idata` IAT corruption (`STATUS_ACCESS_VIOLATION`) at process startup.
+# Linux (`x86_64-unknown-linux-gnu`) and Windows MSVC targets are unaffected.
+[target.x86_64-pc-windows-gnu]
+linker = "scripts/windows_gnu_lld.cmd"
+rustflags = ["-C", "linker-flavor=ld", "-C", "link-self-contained=yes"]

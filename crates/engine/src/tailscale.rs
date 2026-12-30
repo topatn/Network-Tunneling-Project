@@ -28,7 +28,9 @@ use std::fmt;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use crate::no_window_command;
 use std::thread;
 use std::time::Duration;
 
@@ -483,7 +485,7 @@ impl TailscaleDetector for CliTailscaleDetector {
         let mut last_err_reason = String::new();
 
         for bin in self.resolve_candidates() {
-            let mut cmd = Command::new(&bin);
+            let mut cmd = no_window_command(&bin);
             cmd.args(["status", "--json"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())

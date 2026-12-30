@@ -56,6 +56,23 @@ pub mod terraria;
 pub mod tmodloader;
 mod verify;
 
+/// Win32 `CREATE_NO_WINDOW` process creation flag (`0x0800_0000`).
+#[cfg(windows)]
+pub const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Construct a [`std::process::Command`] that suppresses flashing console/terminal windows on
+/// Windows when spawned from a GUI-subsystem (`windows_subsystem = "windows"`) desktop binary.
+pub fn no_window_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(WINDOWS_CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub use config::{
     generate, unverified_mappings, ConfigError, GeneratedConfig, ServerConfigRequest,
     MAX_CONFIG_BYTES, MIN_SECRET_LEN,

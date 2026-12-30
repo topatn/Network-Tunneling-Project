@@ -27,7 +27,9 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
+
+use crate::no_window_command;
 use std::time::{Duration, Instant};
 
 use gtt_profiles::Profile;
@@ -601,13 +603,14 @@ impl ServerLaunchSpec {
 
     /// Discover and validate the system Java runtime on `PATH` (`SRV-018`).
     pub fn detect_system_java(required_java_major: u16) -> Result<Self, ManagedServerError> {
-        let output = Command::new("java").arg("-version").output().map_err(|e| {
-            ManagedServerError::JavaRuntimeRejected {
+        let output = no_window_command("java")
+            .arg("-version")
+            .output()
+            .map_err(|e| ManagedServerError::JavaRuntimeRejected {
                 required_major: required_java_major,
                 found_major: None,
                 reason: format!("could not execute `java -version`: {e}"),
-            }
-        })?;
+            })?;
         let version_str = String::from_utf8_lossy(&output.stderr);
         Self::minecraft_java(PathBuf::from("java"), &version_str, required_java_major)
     }
@@ -1124,7 +1127,7 @@ impl ManagedServerSupervisor {
                     reason: format!("failed to write ConPTY launch spec: {e}"),
                 }
             })?;
-            Command::new("powershell.exe")
+            no_window_command("powershell.exe")
                 .args([
                     "-NoLogo",
                     "-NoProfile",
@@ -1146,7 +1149,7 @@ impl ManagedServerSupervisor {
                     reason: format!("failed to spawn Terraria/tModLoader ConPTY host: {e}"),
                 })?
         } else {
-            Command::new(&spawn_program)
+            no_window_command(&spawn_program)
                 .args(&launch_spec.args)
                 .current_dir(&spawn_cwd)
                 .stdin(Stdio::piped())
@@ -1997,20 +2000,20 @@ fn terminate_process_tree(pid: u32, child: &mut Child) {
 
 fn kill_process_tree_by_pid(pid: u32) {
     if cfg!(windows) {
-        let _ = Command::new("taskkill")
+        let _ = no_window_command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
     } else {
-        let _ = Command::new("pkill")
+        let _ = no_window_command("pkill")
             .args(["-P", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let _ = Command::new("kill")
+        let _ = no_window_command("kill")
             .args(["-9", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

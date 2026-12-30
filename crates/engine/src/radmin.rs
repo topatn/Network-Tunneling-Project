@@ -9,7 +9,9 @@
 use std::fmt;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use crate::no_window_command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -252,7 +254,7 @@ impl RadminDetector for WindowsRadminDetector {
             return Err(RadminError::UnsupportedPlatform);
         }
 
-        let mut child = Command::new("netsh")
+        let mut child = no_window_command("netsh")
             .args(["interface", "ipv4", "show", "addresses"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -65,8 +65,6 @@ def main() -> None:
 
     env = build_rust_env()
     cargo = cargo_cmd_prefix(env)
-    node_exe = shutil.which("node", path=env.get("PATH")) or "node"
-    npm_cmd = shutil.which("npm", path=env.get("PATH")) or "npm"
 
     # 1. gtt-desktop tests
     run_step(
@@ -89,21 +87,12 @@ def main() -> None:
         env=env,
     )
 
-    # 4. Desktop frontend test harness (8 suites)
+    # 4. Native desktop UI tests (T-080..T-088, T-134)
     run_step(
-        [npm_cmd, "test", "--prefix", "apps/desktop"],
-        "T-080..T-088: Full desktop frontend test harness (8 suites)",
+        cargo + ["test", "-p", "gtt-desktop", "--test", "native_ui_tests"],
+        "T-080..T-088, T-134: Native Rust desktop UI test suite (eframe/egui)",
         env=env,
     )
-
-    # 5. Quality: Design-taste frontend linter
-    linter_path = pathlib.Path.home() / ".gemini" / "config" / "skills" / "design-taste-frontend" / "scripts" / "lint.mjs"
-    if linter_path.exists():
-        run_step(
-            [node_exe, str(linter_path), "--app", "apps/desktop"],
-            "Quality: Design-taste frontend linter (0 FAIL, 0 WARN)",
-            env=env,
-        )
 
     # 6. Quality: Strict WCAG AA contrast check
     run_step(

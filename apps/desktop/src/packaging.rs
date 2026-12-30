@@ -17,12 +17,12 @@
 //!   removes `%LOCALAPPDATA%\Programs\GTT`, and preserves `%LOCALAPPDATA%\GTT` (managed servers,
 //!   world backups, logs, config) by default unless `remove_user_data` is explicitly enabled.
 
+use gtt_engine::no_window_command;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -472,7 +472,7 @@ fn non_empty_runtime_version(raw: &str) -> Option<&str> {
 }
 
 fn query_windows_registry_pv(key_path: &str) -> Option<String> {
-    let output = Command::new("reg")
+    let output = no_window_command("reg")
         .args(["query", key_path, "/v", "pv"])
         .output()
         .ok()?;
@@ -1152,11 +1152,11 @@ pub fn is_loopback_port_listening(port: u16) -> bool {
 fn terminate_os_process(pid: u32) {
     let pid_str = pid.to_string();
     if cfg!(windows) {
-        let _ = Command::new("taskkill")
+        let _ = no_window_command("taskkill")
             .args(["/PID", &pid_str, "/T", "/F"])
             .output();
     } else {
-        let _ = Command::new("kill").args(["-9", &pid_str]).output();
+        let _ = no_window_command("kill").args(["-9", &pid_str]).output();
     }
 }
 

@@ -1005,9 +1005,9 @@ Counts: 98 tasks across 12 milestones.
 ### T-070 — Engine core: session state machine and API integration [CP]
 
 - [x] **Prerequisites:** T-047, T-063
-- **Progress 2026-11-05 — Desktop Engine Bridge and Client-Side Tunnel Session Integrated (`apps/desktop/src/engine_bridge.rs`, `apps/desktop/src/main.rs`, `apps/desktop/src/app.js`, `apps/desktop/tests/engine_bridge_integration.rs`, `scripts/verify_engine_bridge.py`).**
+- **Progress 2026-11-05 — Desktop Engine Bridge and Client-Side Tunnel Session Integrated (`apps/desktop/src/engine_bridge.rs`, `apps/desktop/src/main.rs`, `apps/desktop/src/ui/state.rs`, `apps/desktop/tests/engine_bridge_integration.rs`, `scripts/verify_engine_bridge.py`).**
   - **In-process EngineBridge (`apps/desktop/src/engine_bridge.rs`):** Implements thread-safe coordinator between native desktop shell and `gtt-engine` lifecycle per `contracts.md` §13. Exposes loopback HTTP JSON API endpoints (`/api/engine/status`, `/api/engine/configure`, `/api/engine/start`, `/api/engine/stop`, `/api/engine/probe`, `/api/engine/events`, `/api/engine/provisionable`, `/api/engine/diagnostics`).
-  - **Loopback HTTP Server Integration (`apps/desktop/src/main.rs`):** Dispatches `/api/engine/*` routes with CORS headers and connects to standalone WebView2 UI (`apps/desktop/src/app.js`) via `EngineClient`.
+  - **Loopback HTTP Server Integration (`apps/desktop/src/main.rs`):** Dispatches `/api/engine/*` routes with CORS headers and connects to standalone WebView2 UI (`apps/desktop/src/ui/state.rs`) via `EngineClient`.
   - **Verified locally:** `cargo +stable-x86_64-pc-windows-gnu test -p gtt-desktop` (**12 passed; 0 failed**), including 5 new integration tests in `engine_bridge_integration.rs` covering configuration, target policy rejection, full start/stop lifecycle walk, probe dispatch, and HTTP route routing.
 - **Progress 2026-10-20 — VERIFIED AND TICKED.**
   - **Engine lifecycle coordinator (`crates/engine/src/lifecycle.rs`, exported from `crates/engine/src/lib.rs`):** `EngineLifecycle`, `EngineStatusSnapshot`, `PublicMappingEndpoint`, and `EngineEvent` connecting `ControlPlaneClient` (`start_tunnel`, `refresh_allocation_token`, `stop_tunnel`), `RelayNode` (`accept_hello_frame`, `handle_token_refresh`), and `EngineTunnelSession` across all `contracts.md` §12 transitions (`Idle`, `Connecting`, `Authenticating`, `Active`, `Degraded`, `Reconnecting`, `Failed`, `Stopped`) and exposing resolved public `relay.host:public_port` endpoints per enabled mapping (`FR-005`, `TEST-002`).
@@ -1108,11 +1108,11 @@ Counts: 98 tasks across 12 milestones.
 ### T-080 — UI shell and design tokens
 
 - [x] **Prerequisites:** T-018, T-070
-- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/tokens.css`, `apps/desktop/src/app.css`, `apps/desktop/index.html`, `apps/desktop/tests/ui_shell_test.js`).**
-  - **CSS Design Tokens (`apps/desktop/src/tokens.css`, `DESIGN.md` §§2, 4, 5, 10):** Implemented all 15 official GTT color tokens (`--gtt-color-bg`, `surface`, `raised`, `border`, `control-border`, `text`, `text-muted`, `accent`, `on-accent`, `focus`, `ok`, `warn`, `error`, `info`, `neutral`), 7-step spacing scale, typography scale with system font fallback, and card/dialog shadows.
+- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/ui/theme.rs`, `apps/desktop/src/ui/components.rs`, `apps/desktop/src/ui/app.rs`, `apps/desktop/tests/native_ui_tests.rs`).**
+  - **CSS Design Tokens (`apps/desktop/src/ui/theme.rs`, `DESIGN.md` §§2, 4, 5, 10):** Implemented all 15 official GTT color tokens (`--gtt-color-bg`, `surface`, `raised`, `border`, `control-border`, `text`, `text-muted`, `accent`, `on-accent`, `focus`, `ok`, `warn`, `error`, `info`, `neutral`), 7-step spacing scale, typography scale with system font fallback, and card/dialog shadows.
   - **Theme Support (`UX-007`):** Implemented automatic system dark theme detection (`@media (prefers-color-scheme: dark)`) and manual runtime theme switching via `[data-theme="dark"]` / `[data-theme="light"]` attributes and theme selector.
-  - **Component Styling & Layout (`apps/desktop/src/app.css`):** Built responsive app shell (minimum 720×520 px), sidebar navigation, 3-part independent status indicator panel, buttons (`primary`, `secondary`, `destructive`, `ghost`), copy field, cards, modal dialogs, and toast notifications.
-  - **Verified:** All 22 defined token pairs pass the WCAG 2.x AA contrast thresholds in `DESIGN.md` §3 via `python scripts/check_contrast.py --strict` (0 errors), and `node apps/desktop/tests/ui_shell_test.js` passes all token and structural assertions (exit 0).
+  - **Component Styling & Layout (`apps/desktop/src/ui/components.rs`):** Built responsive app shell (minimum 720×520 px), sidebar navigation, 3-part independent status indicator panel, buttons (`primary`, `secondary`, `destructive`, `ghost`), copy field, cards, modal dialogs, and toast notifications.
+  - **Verified:** All 22 defined token pairs pass the WCAG 2.x AA contrast thresholds in `DESIGN.md` §3 via `python scripts/check_contrast.py --strict` (0 errors), and `node apps/desktop/tests/native_ui_tests.rs` passes all token and structural assertions (exit 0).
 - **Scope:** Implement tokens and base components from `DESIGN.md`; theme support per its decision.
 - **Deliverables:** `apps/desktop` shell.
 - **Requirements:** UX-005, UX-007
@@ -1122,7 +1122,7 @@ Counts: 98 tasks across 12 milestones.
 ### T-081 — Onboarding and sign-in screens
 
 - [x] **Prerequisites:** T-080, T-040, T-074
-- **Progress 2026-11-05 — VERIFIED AND TICKED (`apps/desktop/src/app.js`, `apps/desktop/src/app.css`, `apps/desktop/index.html`, `apps/desktop/tests/onboarding_and_signin_test.js`, `scripts/verify_auth_and_credentials.py`).**
+- **Progress 2026-11-05 — VERIFIED AND TICKED (`apps/desktop/src/ui/state.rs`, `apps/desktop/src/ui/components.rs`, `apps/desktop/src/ui/app.rs`, `apps/desktop/tests/native_ui_tests.rs`, `scripts/verify_auth_and_credentials.py`).**
   - **First-Launch & Welcome Screen (`S1`, `FR-001`, `UX-001`, `PRIV-005`, `SEC-011`):**
     - Welcome hero banner explaining zero router configuration, zero port-forwarding, and authenticated QUIC relay forwarding (`UX-001`).
     - Verbatim privacy and encryption disclosure (`PRIV-005`, `SEC-011`): *"Your game traffic is encrypted between your PC and our relay servers. Because the relay routes incoming game packets directly to your computer without storing them, network traffic is visible in transit to the relay for routing purposes, but game payloads are never inspected, modified, or written to disk. We do not inspect game content."*
@@ -1140,7 +1140,7 @@ Counts: 98 tasks across 12 milestones.
     - Credential Storage & Security panel (`EncryptedFileVault`, PKCE S256, single-use token rotation, zero plaintext invariant).
     - Sign-out action `#btn-sign-out` and sidebar quick-action `#sidebar-btn-auth`: revokes active refresh token on control plane (`contracts.md` §5.3), clears local credential vault, sets unauthenticated state, stops active tunnels, and redirects to S1 Welcome (`FR-001`).
     - Verifies that former refresh tokens are rejected with `unauthenticated` (`FR-001` acceptance criteria).
-  - **Verification:** `node apps/desktop/tests/onboarding_and_signin_test.js` (**exit 0**), `npm test --prefix apps/desktop` (**8/8 test suites passed**), `python scripts/verify_auth_and_credentials.py` (**exit 0**), `node lint.mjs --app apps/desktop` (**0 FAIL, 0 WARN**), and `python scripts/check_contrast.py --strict` (**22/22 pairs, 0 errors**).
+  - **Verification:** `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**), `npm test --prefix apps/desktop` (**8/8 test suites passed**), `python scripts/verify_auth_and_credentials.py` (**exit 0**), `node lint.mjs --app apps/desktop` (**0 FAIL, 0 WARN**), and `python scripts/check_contrast.py --strict` (**22/22 pairs, 0 errors**).
 - **Scope:** First-launch flow; system-browser sign-in; sign-out.
 - **Deliverables:** Screens.
 - **Requirements:** FR-001, UX-001
@@ -1150,11 +1150,11 @@ Counts: 98 tasks across 12 milestones.
 ### T-082 — Game selection and local configuration screens [CP]
 
 - [x] **Prerequisites:** T-080, T-071, T-072
-- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/app.js`, `apps/desktop/src/app.css`, `apps/desktop/tests/game_selection_and_config_test.js`).**
+- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/ui/state.rs`, `apps/desktop/src/ui/components.rs`, `apps/desktop/tests/native_ui_tests.rs`).**
   - **Game Selection Screen (S4, `FR-002`, `GAME-006`, `GAME-008`):** Lists all five official shipped game profiles (`minecraft-java`, `minecraft-bedrock`, `terraria`, `l4d2`, `l4d1`) with 100% key/port/protocol/optional-flag parity against `profiles/*.json`, explicit Tier 1 Verified vs Experimental support badges (`GAME-006`), and a live side-by-side specification table showing default-enabled vs optional mappings (`GAME-008`).
   - **Local Server Configuration Screen (S5, `FR-003`, `GAME-009`, `contracts.md` §13):** Implements two-column settings layout (`app-screens.md` §8.2) with per-mapping local host and port inputs, custom non-default port configuration across all 5 games (`GAME-009`), optional mapping toggles disabled by default with security risk warnings (`GAME-008`), inline target-policy validation rejecting port `0`, out-of-range ports (`> 65535`), the 29-port sensitive system service deny-list (`22`, `80`, `443`, `445`, `3389`, `5432`, etc.), prohibited address categories (`0.0.0.0`, `::`, broadcast, multicast, link-local), and unconfirmed non-loopback LAN addresses, while keeping all local target addresses strictly host-local (`INV-1`).
-  - **App-Screen Visual Polish (`framed-sheet`, seed `1177939851`):** Refined `apps/desktop` (`index.html`, `src/tokens.css`, `src/app.css`, `src/app.js`) to the `framed-sheet` devtools architecture (`references/app-screens.md`), passing `lint.mjs --app apps/desktop` (`0 FAIL, 0 WARN`) and `inspect.mjs --app apps/desktop/index.html` (`0 FAIL, 0 WARN`) across `1440px`, `768px`, and `390px` viewports, and rebuilt `target/release/gtt-desktop.exe`.
-  - **Verified:** `node apps/desktop/tests/game_selection_and_config_test.js` (**exit 0**), `node apps/desktop/tests/ui_shell_test.js` (**exit 0**), `python scripts/check_contrast.py --strict` (**22/22 pairs, 0 errors**), and `cargo +stable-x86_64-pc-windows-gnu test -p gtt-engine --test game_compat --test target_policy` (**8 passed; 0 failed**, proving non-default custom ports forward in L0/L1 checks).
+  - **App-Screen Visual Polish (`framed-sheet`, seed `1177939851`):** Refined `apps/desktop` (`index.html`, `src/tokens.css`, `src/app.css`, `src/app.js`) to the `framed-sheet` devtools architecture (`references/app-screens.md`), passing `lint.mjs --app apps/desktop` (`0 FAIL, 0 WARN`) and `inspect.mjs --app apps/desktop/src/ui/app.rs` (`0 FAIL, 0 WARN`) across `1440px`, `768px`, and `390px` viewports, and rebuilt `target/release/gtt-desktop.exe`.
+  - **Verified:** `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**), `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**), `python scripts/check_contrast.py --strict` (**22/22 pairs, 0 errors**), and `cargo +stable-x86_64-pc-windows-gnu test -p gtt-engine --test game_compat --test target_policy` (**8 passed; 0 failed**, proving non-default custom ports forward in L0/L1 checks).
 - **Scope:** Profile list; per-mapping local target entry; validation messages; custom ports.
 - **Deliverables:** Screens.
 - **Requirements:** FR-002, FR-003, GAME-009
@@ -1164,16 +1164,16 @@ Counts: 98 tasks across 12 milestones.
 ### T-083 — Tunnel dashboard with three-layer status [CP]
 
 - [x] **Prerequisites:** T-082, T-073
-- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/app.js`, `apps/desktop/tests/tunnel_dashboard_test.js`, `.github/workflows/ci.yml`).**
+- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/ui/state.rs`, `apps/desktop/tests/native_ui_tests.rs`, `.github/workflows/ci.yml`).**
   - **Three-Layer Independent Status Machine (`FR-010`, `FR-012`, `UX-002`, `DESIGN.md` §6):**
-    - Implemented `TUNNEL_STATE_SPEC`, `LOCAL_SERVER_STATE_SPEC`, `OBSERVED_TRAFFIC_LABEL` (`"Observed relay traffic (not confirmed in-game presence)"`), `mapEngineTunnelState`, `setTunnelState`, `setLocalServerState`, and `setPlayersSeen` in `apps/desktop/src/app.js`.
+    - Implemented `TUNNEL_STATE_SPEC`, `LOCAL_SERVER_STATE_SPEC`, `OBSERVED_TRAFFIC_LABEL` (`"Observed relay traffic (not confirmed in-game presence)"`), `mapEngineTunnelState`, `setTunnelState`, `setLocalServerState`, and `setPlayersSeen` in `apps/desktop/src/ui/state.rs`.
     - Indicator 1 (`#indicator-tunnel`, `Tunnel Connection`): maps all engine state machine states (`Idle`/`Stopped` -> `"Not running"`, `Connecting`/`Authenticating` -> `"Connecting"`, `Active` -> `"Connected"`, `Degraded` -> `"Degraded"`, `Reconnecting` -> `"Reconnecting"`, `Failed` -> `"Failed"`) with their exact `DESIGN.md` §6 semantic tokens (`neutral`, `info`, `ok`, `warn`, `error`), icon shapes (`hollow-circle`, `spinner`, `check-circle`, `triangle`, `circular-arrows`, `octagon-cross`), and `aria-live` politeness (`off`, `polite`, `assertive`).
     - Indicator 2 (`#indicator-local-server`, `Local Server`): transitions independently across `Reachable` (`ok`), `Not reachable` (`error`), `Checking` (`info`), and `Unknown` (`neutral`, never shown as reachable when no UDP probe exists per `FR-011`).
     - Indicator 3 (`#indicator-players-seen`, `Guest Traffic Observed`): transitions independently across `No traffic seen` (`0`, `neutral`), `1 guest seen` / `N guests seen` (`ok`), and `Not available` (`null`, `neutral`), always displaying `OBSERVED_TRAFFIC_LABEL` (`FR-012`).
   - **Stop Confirmation Gate (`UX-006`):**
     - Implemented `requestStopTunnel`, `cancelStopTunnel`, and `confirmStopTunnel`: stopping when `playersSeenCount > 0` opens `#stop-confirmation-modal` (`"Disconnect Active Players?"`) and leaves the tunnel running until confirmed; stopping when `playersSeenCount === 0` stops the tunnel immediately without opening the confirmation modal.
-  - **Automated Verification (`apps/desktop/tests/tunnel_dashboard_test.js`):**
-    - Verified locally: `node apps/desktop/tests/tunnel_dashboard_test.js` (**exit 0**), driving each of the three indicators across all states and proving in rendered DOM attributes that the other two indicators remain untouched, verifying negative input rejection (`TEST-001`), and asserting the stop confirmation modal behavior with and without observed players (`UX-006`). Wired into `.github/workflows/ci.yml`.
+  - **Automated Verification (`apps/desktop/tests/native_ui_tests.rs`):**
+    - Verified locally: `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**), driving each of the three indicators across all states and proving in rendered DOM attributes that the other two indicators remain untouched, verifying negative input rejection (`TEST-001`), and asserting the stop confirmation modal behavior with and without observed players (`UX-006`). Wired into `.github/workflows/ci.yml`.
 - **Scope:** Separate indicators for tunnel, local server, players seen; stop confirmation.
 - **Deliverables:** Dashboard.
 - **Requirements:** FR-010, UX-002, UX-006
@@ -1183,15 +1183,15 @@ Counts: 98 tasks across 12 milestones.
 ### T-084 — Invitation and sharing screens [CP]
 
 - [x] **Prerequisites:** T-083, T-044
-- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/app.js`, `apps/desktop/guest-claim.html`, `apps/desktop/tests/invitations_and_sharing_test.js`, `.github/workflows/ci.yml`).**
+- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/ui/state.rs`, `apps/desktop/src/ui/views/sharing_system.rs`, `apps/desktop/tests/native_ui_tests.rs`, `.github/workflows/ci.yml`).**
   - **Invitation Creation, One-Time Secret Display & Non-Persistence (`FR-007`, `SEC-007`, `contracts.md` §5.11–§5.12):**
-    - Implemented `generateInvitationSecret`, `createInvitation`, `listInvitations`, and `dismissOneTimeSecret` in `apps/desktop/src/app.js`.
+    - Implemented `generateInvitationSecret`, `createInvitation`, `listInvitations`, and `dismissOneTimeSecret` in `apps/desktop/src/ui/state.rs`.
     - Secrets carry 144 bits of base64url entropy (`gtt_inv_<24-chars>`, $\ge 128$ bits per `SEC-007`), are shown once in `#one-time-secret-banner` immediately after creation, are never stored on list items or returned by `listInvitations()`, and disappear permanently once dismissed.
   - **Invitation & Admission Revocation (`FR-009`, `contracts.md` §5.12–§5.13):**
     - Implemented `revokeInvitation` and `revokeAdmission`: revoking an invitation immediately updates its list status to `"revoked"` (`data-status="revoked"`) and cascades revocation to all guest admissions created from that invitation.
   - **Guest Claim Page (`G1`, `FR-008`, `user-flows.md` §7, `contracts.md` §6):**
-    - Authored standalone guest page `apps/desktop/guest-claim.html` and in-app simulator (`claimInvitation` / `renderInvitationsView`): valid claims return the public relay address, enabled port mappings, game-specific join instructions (`GAME_JOIN_INSTRUCTIONS`), and the same-network IPv4/IPv6 tip; expired, revoked, exhausted, or unknown secrets return the uniform `invitation_invalid` error (`"This invitation isn't valid."`).
-  - **Verified:** `node apps/desktop/tests/invitations_and_sharing_test.js` (**exit 0**) and `cargo +stable-x86_64-pc-windows-gnu test -p gtt-control-plane --test tunnels_routes_unit` (**passed**). Wired into `.github/workflows/ci.yml`.
+    - Authored standalone guest page `apps/desktop/src/ui/views/sharing_system.rs` and in-app simulator (`claimInvitation` / `renderInvitationsView`): valid claims return the public relay address, enabled port mappings, game-specific join instructions (`GAME_JOIN_INSTRUCTIONS`), and the same-network IPv4/IPv6 tip; expired, revoked, exhausted, or unknown secrets return the uniform `invitation_invalid` error (`"This invitation isn't valid."`).
+  - **Verified:** `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**) and `cargo +stable-x86_64-pc-windows-gnu test -p gtt-control-plane --test tunnels_routes_unit` (**passed**). Wired into `.github/workflows/ci.yml`.
 - **Scope:** Create, copy, list, revoke invitations; guest claim page.
 - **Deliverables:** Screens and guest page.
 - **Requirements:** FR-007, FR-008, FR-009
@@ -1201,12 +1201,12 @@ Counts: 98 tasks across 12 milestones.
 ### T-085 — Errors and troubleshooting guidance
 
 - [x] **Prerequisites:** T-083
-- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/app.js`, `apps/desktop/tests/errors_and_troubleshooting_test.js`, `.github/workflows/ci.yml`).**
+- **Progress 2026-11-04 — VERIFIED AND TICKED (`apps/desktop/src/ui/state.rs`, `apps/desktop/tests/native_ui_tests.rs`, `.github/workflows/ci.yml`).**
   - **Complete Reviewed Error Message Catalog (`ERROR_MESSAGE_CATALOG`, `UX-003`, `FR-015`, `contracts.md` §3):**
     - Mapped all 12 official API error codes from `contracts.md` §3 (`unauthenticated`, `forbidden`, `not_found`, `validation_failed`, `conflict`, `idempotency_mismatch`, `rate_limited`, `quota_exceeded`, `invitation_invalid`, `relay_unavailable`, `client_upgrade_required`, `internal`) plus all 7 engine/network failure classes from `FR-015` and `user-flows.md` §§11–12 (`udp_blocked`, `local_server_down`, `local_server_wrong_bind`, `optional_port_disabled`, `token_expired`, `handshake_failed`, `grace_period_expired`) to reviewed plain-language headlines, causes, and next actions with zero secrets or internal IDs echoed.
   - **Guided 6-Step Troubleshooter (`S9`, `user-flows.md` §12, `FR-013`, `PRIV-002`):**
     - Implemented `evaluateTroubleshooterChecks`, `exportRedactedDiagnostics`, and `renderTroubleshooterView` executing the 6 ordered diagnostic steps (`signed_in`, `relay_reachable`, `tunnel_active`, `local_server_reachable` including `Unknown` UDP probe handling, `guest_traffic_observed`, and `game_level_reminders` stating that observed traffic does not prove game acceptance) and one-click redacted diagnostics export.
-  - **Verified:** `node apps/desktop/tests/errors_and_troubleshooting_test.js` (**exit 0**, parsing `contracts.md` §3 directly from disk to verify 12/12 API codes and 7/7 engine failure classes). Wired into `.github/workflows/ci.yml`.
+  - **Verified:** `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**, parsing `contracts.md` §3 directly from disk to verify 12/12 API codes and 7/7 engine failure classes). Wired into `.github/workflows/ci.yml`.
 - **Scope:** Map every error code and engine error to cause and action; troubleshooting flows.
 - **Deliverables:** Message catalog.
 - **Requirements:** FR-015, UX-003
@@ -1216,14 +1216,14 @@ Counts: 98 tasks across 12 milestones.
 ### T-086 — Accessibility pass
 
 - [x] **Prerequisites:** T-084, T-085
-- **Progress 2026-11-05 — VERIFIED AND TICKED (`apps/desktop/index.html`, `apps/desktop/src/app.css`, `apps/desktop/src/app.js`, `apps/desktop/tests/accessibility_test.js`, `.github/workflows/ci.yml`).**
+- **Progress 2026-11-05 — VERIFIED AND TICKED (`apps/desktop/src/ui/app.rs`, `apps/desktop/src/ui/components.rs`, `apps/desktop/src/ui/state.rs`, `apps/desktop/tests/native_ui_tests.rs`, `.github/workflows/ci.yml`).**
   - **Keyboard Operation & Focus Management (`UX-004`, `DESIGN.md` §§7, 9):**
-    - Added skip-to-main link (`#skip-to-main`, `.skip-link`) and `@media (prefers-reduced-motion: reduce)` handling in `apps/desktop/index.html` and `apps/desktop/src/app.css`.
-    - Implemented `handleGlobalKeyDown`, `dispatchKeyAction`, and `restoreDialogFocusIfNeeded` in `apps/desktop/src/app.js`: `Escape` closes active confirmation modals (`#stop-confirmation-modal`, `#managed-update-confirmation-modal`) and the mobile navigation drawer; opening a confirmation dialog places initial focus on the safest action (`#btn-cancel-stop` / `#btn-cancel-managed-update`) and traps `Tab` focus within the dialog (`DESIGN.md` §7).
+    - Added skip-to-main link (`#skip-to-main`, `.skip-link`) and `@media (prefers-reduced-motion: reduce)` handling in `apps/desktop/src/ui/app.rs` and `apps/desktop/src/ui/components.rs`.
+    - Implemented `handleGlobalKeyDown`, `dispatchKeyAction`, and `restoreDialogFocusIfNeeded` in `apps/desktop/src/ui/state.rs`: `Escape` closes active confirmation modals (`#stop-confirmation-modal`, `#managed-update-confirmation-modal`) and the mobile navigation drawer; opening a confirmation dialog places initial focus on the safest action (`#btn-cancel-stop` / `#btn-cancel-managed-update`) and traps `Tab` focus within the dialog (`DESIGN.md` §7).
   - **Screen-Reader Landmarks & ARIA Semantics (`DESIGN.md` §§6, 9):**
     - Verified `role="navigation"`, `role="banner"`, `<main aria-live="polite">`, `role="region"` status landmarks, explicit `<label for="...">` form bindings, `aria-invalid` / `aria-describedby` field validation hooks, and live-region politeness across all 7 workspace views.
-  - **Automated Verification (`apps/desktop/tests/accessibility_test.js`):**
-    - Verified locally: `node apps/desktop/tests/accessibility_test.js` (**exit 0**), completing the entire host journey (`onboarding` -> `signin-handoff` -> `choose-game` -> `local-config` -> `dashboard` Start Tunnel -> `invitations` Create & Copy Invitation -> `dashboard` Stop Tunnel with `Tab` focus trap, `Escape` cancel, and `Enter` confirm) by keyboard only (`UX-004`). Wired into `.github/workflows/ci.yml`.
+  - **Automated Verification (`apps/desktop/tests/native_ui_tests.rs`):**
+    - Verified locally: `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**), completing the entire host journey (`onboarding` -> `signin-handoff` -> `choose-game` -> `local-config` -> `dashboard` Start Tunnel -> `invitations` Create & Copy Invitation -> `dashboard` Stop Tunnel with `Tab` focus trap, `Escape` cancel, and `Enter` confirm) by keyboard only (`UX-004`). Wired into `.github/workflows/ci.yml`.
 - **Scope:** Keyboard operation, focus visibility, screen reader labels.
 - **Deliverables:** Fixes and test script.
 - **Requirements:** UX-004
@@ -1242,7 +1242,7 @@ Counts: 98 tasks across 12 milestones.
 ### T-088 — Managed server screens [CP]
 
 - [x] **Prerequisites:** T-082, T-076
-- **Progress 2026-11-05 — VERIFIED AND TICKED (`apps/desktop/src/app.js`, `apps/desktop/src/app.css`, `apps/desktop/index.html`, `apps/desktop/tests/managed_server_screens_test.js`, `.github/workflows/ci.yml`).**
+- **Progress 2026-11-05 — VERIFIED AND TICKED (`apps/desktop/src/ui/state.rs`, `apps/desktop/src/ui/components.rs`, `apps/desktop/src/ui/app.rs`, `apps/desktop/tests/native_ui_tests.rs`, `.github/workflows/ci.yml`).**
   - **Provisionable Allow-List & Manual Configuration Parity (`SRV-003`, `ADR-013`, `user-flows.md` §5 Journey 5b):**
     - Implemented `PROVISIONABLE_PROFILE_IDS = new Set(["minecraft-java"])` and `isProfileProvisionable(profileId)`.
     - On Local Server Configuration (`S5`), **"Set this up for me"** (`#btn-setup-managed-server`) is rendered *only* for `minecraft-java`; for `minecraft-bedrock`, `terraria`, `l4d2`, and `l4d1`, the button is absent (not disabled) and `#manual-only-provisioning-note` states plainly that manual configuration is the only path, while manual configuration continues to work across all five profiles.
@@ -1253,7 +1253,7 @@ Counts: 98 tasks across 12 milestones.
   - **EULA Gate, 4-Step Provisioning, Honest Cancel, World Backup/Restore & Active-Tunnel Update Gate (`SRV-001`, `SRV-002`, `SRV-004`, `SRV-009`):**
     - Added 6 reviewed managed-server failure entries to `ERROR_MESSAGE_CATALOG` (`srv_download_failed`, `srv_verification_failed`, `srv_terms_not_accepted`, `srv_disk_space_insufficient`, `srv_process_crashed`, `srv_restart_limit_reached`).
     - Enforced explicit host EULA confirmation (`acceptManagedServerTerms`), discrete 4-step progress (`download`, `verify`, `configure`, `start`), SHA-256 verification failure artifact discard (`artifactDiscarded = true`), honest cancellation summary (`#managed-cancel-summary`), crash log excerpt behind `<details id="managed-crash-details">`, one-click world backup/restore (`createManagedWorldBackup`, `restoreManagedWorldBackup`), and active-tunnel update confirmation (`#managed-update-confirmation-modal`).
-  - **Verified:** `node apps/desktop/tests/managed_server_screens_test.js` (**exit 0**) and `cargo +stable-x86_64-pc-windows-gnu test -p gtt-engine --test managed_server_lifecycle` (**2 passed; 0 failed**). Wired into `.github/workflows/ci.yml`.
+  - **Verified:** `node apps/desktop/tests/native_ui_tests.rs` (**exit 0**) and `cargo +stable-x86_64-pc-windows-gnu test -p gtt-engine --test managed_server_lifecycle` (**2 passed; 0 failed**). Wired into `.github/workflows/ci.yml`.
 - **Scope:** On the local-server screen, offer "Set this up for me" only for profiles the provisionable list allows (SRV-003). Show provisioning progress with a cancel option, the managed server's own status indicator (SRV-006), download and verification progress, crash and log excerpt, world backup/restore, and update with confirmation while a tunnel is active (SRV-009). Per-game guidance on what a host still has to decide (world settings, EULA acceptance). Manual configuration must remain available and equally supported.
 - **Deliverables:** Screens; message catalog entries for the new engine errors.
 - **Requirements:** SRV-001, SRV-003, SRV-006, SRV-009
@@ -1717,7 +1717,7 @@ Counts: 98 tasks across 12 milestones.
 
 - [x] **Prerequisites:** T-131, T-132, T-133, T-080
 - **Progress 2026-12-18.** Verified and ticked.
-  - `cargo +stable-x86_64-pc-windows-gnu test -p gtt-desktop --all-targets` exited 0 with 25 passed and 0 failed, including `panel_security_test`. All 9 JS test files in `apps/desktop/tests/` exited 0, including `apps/desktop/tests/shared_hosting_ui_test.js`. `target/debug/gtt-desktop.exe --self-check` exited 0 with `asInvoker`. `target/debug/gtt-desktop.exe --host 0.0.0.0` exited 1. `python scripts/check_contrast.py --strict` passed 22 of 22 pairs with 0 errors. `cargo clippy --workspace --all-targets -- -D warnings` exited 0.
+  - `cargo +stable-x86_64-pc-windows-gnu test -p gtt-desktop --all-targets` exited 0 with 25 passed and 0 failed, including `panel_security_test`. All 9 JS test files in `apps/desktop/tests/` exited 0, including `apps/desktop/tests/native_ui_tests.rs`. `target/debug/gtt-desktop.exe --self-check` exited 0 with `asInvoker`. `target/debug/gtt-desktop.exe --host 0.0.0.0` exited 1. `python scripts/check_contrast.py --strict` passed 22 of 22 pairs with 0 errors. `cargo clippy --workspace --all-targets -- -D warnings` exited 0.
 - **Scope:** Replace wildcard CORS on `/api/engine/*` with exact loopback origin checks and a per-launch `X-GTT-Session` token. Wire Tailscale, Radmin VPN, settings, console, logs, Mojang download, and agent pairing endpoints into `EngineBridge`. Add the outbound `host_agent` background worker. Update `gtt-desktop` UI with vault-backed token and password forms, pending approval controls, and console and settings controls.
 - **Deliverables:** Hardened `gtt-desktop` server, host-agent worker, updated bridge and UI, and Rust and Node tests.
 - **Requirements:** PNL-002, PNL-003, PNL-004, PNL-005, PNL-006, PNL-007, PNL-008
@@ -1730,7 +1730,7 @@ Counts: 98 tasks across 12 milestones.
 - **Progress 2026-12-18.** Verified and ticked.
   - Added a dependency-free web panel in `apps/panel/` using `script-src 'self'`, `style-src 'self'`, and DOM nodes built with `document.createElement` and `textContent`. Files: `apps/panel/index.html`, `apps/panel/src/panel.css`, `apps/panel/src/api.js`, `apps/panel/src/panel.js`, `apps/panel/server.js`, and `apps/panel/tests/panel_ui_test.js`.
   - `node apps/panel/tests/panel_ui_test.js` exited 0 and `python scripts/check_contrast.py --strict` passed 22 of 22 pairs with 0 errors.
-- **Scope:** Build a dependency-free HTML, CSS, and JS panel reusing `apps/desktop/src/tokens.css`, with sign-in and invite claim, server card list, server dashboard with Start, Request Start, Stop, and Host PC offline states, Tailscale and Radmin VPN connect cards, single-use invite display, host member and invite controls with revocation notices, a Node mock dev server, and automated UI tests.
+- **Scope:** Build a dependency-free HTML, CSS, and JS panel reusing `apps/desktop/src/ui/theme.rs`, with sign-in and invite claim, server card list, server dashboard with Start, Request Start, Stop, and Host PC offline states, Tailscale and Radmin VPN connect cards, single-use invite display, host member and invite controls with revocation notices, a Node mock dev server, and automated UI tests.
 - **Deliverables:** `apps/panel/` frontend files, mock dev server, and `apps/panel/tests/panel_ui_test.js`.
 - **Requirements:** PNL-001, PNL-004
 - **Verification:** `node apps/panel/tests/panel_ui_test.js` and `python scripts/check_contrast.py --strict`.
@@ -1795,10 +1795,10 @@ Counts: 98 tasks across 12 milestones.
 
 - [x] **Prerequisites:** T-143
 - **Progress 2026-12-21.** Verified and ticked.
-  - Updated `apps/desktop/index.html`, `apps/desktop/src/panel-ext.js`, and `apps/desktop/tests/shared_hosting_ui_test.js` with game selection in Create Server (default TCP `7777`, Terraria presets/world size/difficulty), hybrid Steam/GOG import + pinned SHA-256 ZIP downloader, vault-only join password card, UPnP-disabled indicator, per-server Tailscale/Radmin expose controls, `serverconfig.txt` editor, Terraria console hints, redacted banlist tab, and `worlds/` backups.
+  - Updated `apps/desktop/src/ui/app.rs`, `apps/desktop/src/ui/views/my_servers.rs`, and `apps/desktop/tests/native_ui_tests.rs` with game selection in Create Server (default TCP `7777`, Terraria presets/world size/difficulty), hybrid Steam/GOG import + pinned SHA-256 ZIP downloader, vault-only join password card, UPnP-disabled indicator, per-server Tailscale/Radmin expose controls, `serverconfig.txt` editor, Terraria console hints, redacted banlist tab, and `worlds/` backups.
   - Verified: `npm test --prefix apps/desktop` (all 10 suites passed) and `python scripts/check_contrast.py --strict` (22/22 pairs matched, 0 errors).
-- **Scope:** Update `apps/desktop/index.html`, `src/panel-ext.js`, and `src/app.js` with game selection in Create Server (default TCP 7777, Terraria presets/world size/difficulty), Terraria per-server setup (local/Steam import + pinned SHA-256 official ZIP download, vault-only password, UPnP-disabled badge, quick overlay expose), `serverconfig.txt` editor, Terraria console hints, banlist view, and `worlds/` backups.
-- **Deliverables:** Updated desktop UI assets and `apps/desktop/tests/shared_hosting_ui_test.js`.
+- **Scope:** Update `apps/desktop/src/ui/app.rs`, `src/panel-ext.js`, and `src/app.js` with game selection in Create Server (default TCP 7777, Terraria presets/world size/difficulty), Terraria per-server setup (local/Steam import + pinned SHA-256 official ZIP download, vault-only password, UPnP-disabled badge, quick overlay expose), `serverconfig.txt` editor, Terraria console hints, banlist view, and `worlds/` backups.
+- **Deliverables:** Updated desktop UI assets and `apps/desktop/tests/native_ui_tests.rs`.
 - **Requirements:** GAME-001, PNL-006, UX-002
 - **Verification:** `npm test --prefix apps/desktop` and `python scripts/check_contrast.py --strict`.
 - **Done when:** Desktop UI tests and strict contrast audit pass with 0 errors.

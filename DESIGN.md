@@ -5,7 +5,7 @@
 
 **Provisional means:** the product owner has not chosen brand colors, themes, or window behavior, so neutral defaults were picked. Changing a token value is cheap as long as the contrast check below is re-run (T-080).
 
-**Open decision:** the front-end framework for the Tauri UI is not chosen (it follows the desktop spike, T-018). Tokens are therefore defined as CSS custom properties, which work with any framework. A Tailwind mapping is shown as an *example* only; Tailwind is not selected.
+**Implemented desktop shell (2026-12-30, ADR-005 native amendment):** `apps/desktop` uses a pure-Rust native GUI (`eframe`/`egui` + AccessKit) with zero HTML/CSS/WebView2. All 15 light and 15 dark tokens in §2 are encoded directly as `Color32` constants in `apps/desktop/src/ui/theme.rs` and verified against the 22 WCAG AA contrast pairs in §3 both by `scripts/check_contrast.py --strict` and by `apps/desktop/tests/native_ui_tests.rs`.
 
 ## 1. Philosophy and hierarchy
 
@@ -154,7 +154,7 @@ Confirm: stopping a tunnel while guests are seen (UX-006), revoking an invitatio
 
 - Tokens: `--gtt-<category>-<name>` CSS variables on `:root`, with a dark override under the OS color-scheme query and a manual theme attribute.
 - Components: PascalCase names (`StatusPanel`, `CopyField`); CSS classes kebab-case with a component prefix (`status-panel__title`).
-- Token file is the single source: `apps/desktop/src/tokens.css` (does not exist yet). Any framework mapping reads these variables.
+- Token source: `apps/desktop/src/ui/theme.rs` (native `Color32` constants for the standalone desktop app) and `apps/panel/src/tokens.css` (CSS variables for the remote web panel).
 - Example mapping if Tailwind were chosen (illustrative, **not decided**): theme colors reference the variables, e.g. `colors: { surface: "var(--gtt-color-surface)", accent: "var(--gtt-color-accent)" }`.
 
 ## 11. Related documents

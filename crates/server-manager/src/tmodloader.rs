@@ -24,7 +24,9 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use crate::no_window_command;
 
 use serde::{Deserialize, Serialize};
 
@@ -705,7 +707,7 @@ pub fn detect_bundled_dotnet(tmodloader_dir: &Path) -> Option<(PathBuf, u16)> {
 }
 
 fn probe_dotnet_major(dotnet_exe: &Path) -> Option<u16> {
-    let out = Command::new(dotnet_exe)
+    let out = no_window_command(dotnet_exe)
         .arg("--list-runtimes")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1028,7 +1030,7 @@ pub fn verify_and_extract_tmodloader_zip(
             });
         }
 
-        let list_out = Command::new("tar")
+        let list_out = no_window_command("tar")
             .arg("-tf")
             .arg(part_zip_path)
             .stdin(Stdio::null())
@@ -1063,7 +1065,7 @@ pub fn verify_and_extract_tmodloader_zip(
         fs::create_dir_all(&staging_dir).map_err(|e| TModLoaderError::Io(e.to_string()))?;
 
         let extract_res = (|| -> Result<TModLoaderExtractedRuntime, TModLoaderError> {
-            let out = Command::new("tar")
+            let out = no_window_command("tar")
                 .arg("-xf")
                 .arg(part_zip_path)
                 .arg("-C")

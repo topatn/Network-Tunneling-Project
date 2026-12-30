@@ -20,7 +20,7 @@ const http = require("node:http");
 const path = require("node:path");
 
 const PANEL_DIR = __dirname;
-const TOKENS_CSS_PATH = path.resolve(PANEL_DIR, "..", "desktop", "src", "tokens.css");
+const TOKENS_CSS_PATH = path.resolve(PANEL_DIR, "src", "tokens.css");
 const MAX_BODY_BYTES = 64 * 1024;
 const HEARTBEAT_STALE_MS = 30 * 1000;
 const EPHEMERAL_TTL_MS = 120 * 1000;

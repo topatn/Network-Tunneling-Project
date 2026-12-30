@@ -16,7 +16,9 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use crate::no_window_command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -202,7 +204,7 @@ impl HttpTransport for ProcessHttpsTransport {
             cfg.push_str(&format!("data-raw = \"{escaped_body}\"\n"));
         }
 
-        let mut child = Command::new(&self.binary_path)
+        let mut child = no_window_command(&self.binary_path)
             .args(["--config", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -323,7 +325,7 @@ pub fn download_https_to_file(
     cfg.push_str(&format!("url = \"{}\"\n", curl_escape_quoted(url)?));
     cfg.push_str(&format!("output = \"{}\"\n", curl_escape_quoted(dest_str)?));
 
-    let mut child = Command::new(&transport.binary_path)
+    let mut child = no_window_command(&transport.binary_path)
         .args(["--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

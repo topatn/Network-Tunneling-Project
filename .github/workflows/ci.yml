@@ -105,22 +105,6 @@ jobs:
           python-version: "3.13"
       - name: Verify colour tokens and contrast claims
         run: python scripts/check_contrast.py --strict
-      - name: Run Desktop UI Shell and Token tests (T-080)
-        run: node apps/desktop/tests/ui_shell_test.js
-      - name: Run Game Selection and Local Config tests (T-082)
-        run: node apps/desktop/tests/game_selection_and_config_test.js
-      - name: Run Tunnel Dashboard Three-Layer Status tests (T-083)
-        run: node apps/desktop/tests/tunnel_dashboard_test.js
-      - name: Run Invitations and Sharing tests (T-084)
-        run: node apps/desktop/tests/invitations_and_sharing_test.js
-      - name: Run Error Catalog and Troubleshooter tests (T-085)
-        run: node apps/desktop/tests/errors_and_troubleshooting_test.js
-      - name: Run Accessibility and Keyboard-Only Flow tests (T-086)
-        run: node apps/desktop/tests/accessibility_test.js
-      - name: Run Managed Server Screens and 4th Indicator tests (T-088)
-        run: node apps/desktop/tests/managed_server_screens_test.js
-      - name: Run Shared Hosting Desktop UI tests (T-134)
-        run: node apps/desktop/tests/shared_hosting_ui_test.js
       - name: Run Shared Web Panel UI and Security tests (T-135)
         run: node apps/panel/tests/panel_ui_test.js
 

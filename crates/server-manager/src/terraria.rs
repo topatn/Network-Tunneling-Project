@@ -21,7 +21,9 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use crate::no_window_command;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha2Digest, Sha256};
@@ -1302,7 +1304,7 @@ pub fn verify_and_extract_terraria_zip(
         }
 
         // Inspect archive entries via `tar -tf` BEFORE extracting anything.
-        let list_out = Command::new("tar")
+        let list_out = no_window_command("tar")
             .arg("-tf")
             .arg(part_zip_path)
             .stdin(Stdio::null())
@@ -1337,7 +1339,7 @@ pub fn verify_and_extract_terraria_zip(
         fs::create_dir_all(&staging_dir).map_err(|e| TerrariaError::Io(e.to_string()))?;
 
         let extract_res = (|| -> Result<TerrariaInstalledBinary, TerrariaError> {
-            let mut cmd = Command::new("tar");
+            let mut cmd = no_window_command("tar");
             cmd.arg("-xf")
                 .arg(part_zip_path)
                 .arg("-C")

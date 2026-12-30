@@ -19,7 +19,7 @@ Constraints:
 
 | Layer | Choice | Status | Why / main risk |
 |---|---|---|---|
-| Desktop shell | Tauri 2 (system WebView2 UI) | Proposed, ADR-005, low–medium | One language with the engine. Risk: UI/accessibility behavior unmeasured (E-8). Fallback: WPF + Rust sidecar |
+| Desktop shell | Pure-Rust native GUI (`eframe` 0.35.0 / `egui` + `glow` + `accesskit`) | **Accepted 2026-12-30, ADR-005 native amendment** | Single standalone native `.exe` (zero HTML/CSS/JS, zero browser, zero WebView2); calls `EngineBridge` directly in-process; permissive `MIT OR Apache-2.0`; runs natively on Windows and Linux (`--headless` preserves JSON-only API for `systemd` and E2E tests) |
 | Tunnel engine | Rust library, in the app process | Proposed | Quinn exposes QUIC datagrams. Risk: unproven under game traffic (E-6) |
 | Transport | QUIC: streams for TCP, DATAGRAM frames for UDP | Proposed, ADR-001, low–medium | UDP over a reliable stream adds latency (research RQ-3) |
 | Relay | Rust service sharing the protocol crate | Proposed | Same code as engine |
